@@ -119,6 +119,57 @@ Also measured there: in the system view the cursor update's object picking (`Get
 thread, so nothing was done about it; the fleet map icons ask for the cheap sum of per-ship values, not the full
 recomputation.
 
+## Which design is the latest (`latest_design_cache`, `design_upkeep_once`)
+
+Stellaris 4.6.0, a save of year 2350 (huge galaxy, 30 + 30 AI empires), no mods, paused, the player's largest fleet
+(38 ships) selected with the bench DLL, the mouse (the bench DLL's) on the map. `bench/scripts/gui_check.py`, windows of
+10 s, every GUI cache switched together:
+
+| | fleet window entry's update | upgrade check | latest design | design values |
+|---|---|---|---|---|
+| caches off | 0.58 to 0.59 ms | every update | every update | every update |
+| caches on | 0.16 to 0.20 ms | 10 or 11 asked, 7,600 to 10,600 kept (0.24 to 0.27 ms each) | 41 to 45 asked, 22,800 to 31,800 kept | 175 to 191 evaluated |
+
+Verify modes in the same scene, two windows: 0 mismatches in 136,000 latest-design answers, 389,000 design values and
+778,000 category multiplier sets (1.72 million more reused), 0 in 16,900 upgrade checks and 8,400 tooltips. With the
+verify modes on, the engine's own lookup takes 0.005 ms and one design evaluation 0.005 ms; the upgrade check as a whole
+0.19 to 0.20 ms.
+
+A start save does not show any of it: with the three starting corvettes selected the GUI never asks for a latest
+design (one design per ship size). In the running game (the same save, 25 s at speed 5) `design_upkeep_once` reused
+65,800 category multiplier sets and computed 41,400.
+
+## The game start (`startup_log_linear`, `startup_file_cache`, `startup_lookup_hash`, `startup_script_reader`)
+
+Stellaris 4.6.0, `stellaris.exe -dx11` started directly, the plugin injected 5 s after the start (as the launcher
+loads it), timed by the engine's own "Startup real time" line in `time.log`; two starts each way, alternating.
+"Ancient Empire" is that mod alone, the playset has 22 mods, the last column adds Ancient Empire and one more large mod
+to it.
+
+| engine start-up time, s | vanilla | Ancient Empire | 22 mods | 24 mods |
+|---|---|---|---|---|
+| no plugin | 23.2 | 53.4 | 54.9 | 118.1 |
+| plugin | 16.0 | 26.9 | 25.4 | 47.4 |
+| plugin, `startup_script_reader=0` | 18.5 | 32.0 | 30.5 | 54.0 |
+| main thread, script databases and after: reader off / on | 8.5 / 7.0 | 20.3 / 15.9 | 16.9 / 14.0 | 37.3 / 30.9 |
+
+The two rows with the plugin are one session; the row without it was measured earlier the same day. The first start
+after a change of the mod set is slow before the script databases load (the asset loading phase, which the plugin does
+not touch): that is most of the vanilla and 22-mod difference between the reader off and on, where the comparable
+starts differ by about 0.5 and 2.5 s. The main-thread row does not have that problem.
+
+Verify modes (`startup_file_cache=2`, `startup_lookup_hash=2`, `startup_script_reader=2`), one start per mod set, no
+mismatch in any. With the 24 mods: 2.85 million file answers, 264,000 modifier lookups, 126,000 skipped walks of the
+pending references, 2.48 million trait lookups, 134,000 static modifier lookups, 134,000 generated texts (1.27 million
+arguments, 119 MB), 213,000 `ReplaceAll` calls (1.81 million occurrences), 102 extensions of the lexer's name table
+(132,000 tokens), 108,000 reader scans of the global variables. The script documentation logs
+(`logs/script_documentation`) are byte for byte the same with and without the plugin; `error.log` has the same number
+of lines, and the lines that differ are of the same kinds and number as between two starts without the plugin.
+
+What is left of a 24-mod start with the plugin (47 s): about 17 s before the script databases (half of it waiting for
+the parallel asset loading), 12 s in the script databases, 19 s after the full bar, most of it the compilation of
+scripted triggers and effects for every different set of arguments.
+
 ## Tried, no measurable effect (not shipped)
 
 | Idea | Save | Wall time | Process CPU |
