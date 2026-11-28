@@ -17,6 +17,7 @@
 #include "perf_tooltip.hpp"
 #include "perf_gui.hpp"
 #include "perf_design.hpp"
+#include "perf_startup.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
 
@@ -1523,7 +1524,9 @@ bool Install(uintptr_t base) {
         Log("MH_Initialize failed (%d)", (int)st);
         return false;
     }
-    // the hooks are queued and enabled at the end with one thread suspension (perf_hooks.hpp)
+    // first: when the launcher loads the plugin the game is still starting, and these act on the start
+    startup::Install(base);
+    // the rest is queued and enabled at the end with one thread suspension (perf_hooks.hpp)
     t_hook_batch = true;
     t_hook_queued = 0;
     bool ok = Hook(base + sdk::fn::CGameState_HandleTurnTick, (void*)&HandleTurnTickDetour,
@@ -1599,6 +1602,7 @@ void Uninstall() {
     for (int i = 0; i < 1000 && g_in_tick.load() != 0; ++i) Sleep(10);
     Sleep(500);
     combat::ForceRestore();  // paused game: no tick came; the workers are idle
+    startup::Uninstall();
     alloc::Shutdown();  // the cached blocks go back to the heap while the original free is still reachable
     MH_Uninitialize();
     {
@@ -1634,6 +1638,7 @@ void Apply(const Settings& s) {
     gui::SetPathMode(s.cursor_path_cache);
     design::SetCacheMode(s.latest_design_cache);
     design::SetOnceMode(s.design_upkeep_once);
+    startup::SetModes(s.startup_log_linear, s.startup_file_cache, s.startup_lookup_hash, s.startup_script_reader);
     g_reinforce_ms = s.fleet_manager_reinforce_ms;
     tooltip::SetMode(s.tooltip_cache);
     tooltip::SetMaxAgeMs(s.tooltip_cache_ms);
@@ -1720,11 +1725,13 @@ bool SetUserSettings(const Settings& s) {
     Log("settings: frame_smoothing=%d opinion_cache=%d rule_cache=%d fleet_manager_cache=%d "
         "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d fleet_parallel_grain1=%d modifier_flush=%d "
         "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d "
-        "latest_design_cache=%d design_upkeep_once=%d",
+        "latest_design_cache=%d design_upkeep_once=%d startup_log_linear=%d startup_file_cache=%d startup_lookup_hash=%d "
+        "startup_script_reader=%d",
         s.frame_smoothing, (int)s.opinion_cache, s.rule_cache, (int)s.fleet_manager_cache,
         s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, (int)s.fleet_parallel_grain1,
         s.modifier_flush, (int)s.profile, (int)s.ui_power_cache, s.tooltip_cache, s.tooltip_cache_ms, s.fleet_upgrade_cache,
-        s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once);
+        s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once, s.startup_log_linear, s.startup_file_cache,
+        s.startup_lookup_hash, s.startup_script_reader);
     return true;
 }
 
@@ -1857,7 +1864,7 @@ std::string StatsLine() {
                                     : std::string()) + " | " +
            one("fleet_manager_cache", g_fm_stats, g_fm_on) + " | " +
            one("ui_power_cache", g_fv_stats, g_fv_on) + " | " + tooltip::Stats(g_ms_per_cycle) + " | " + gui::Stats(g_ms_per_cycle) + " | " +
-           design::Stats(g_ms_per_cycle) + " | " +
+           design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " +
            one("reinforce_throttle(hits=skipped)", g_reinforce_stats, g_reinforce_ms.load() > 0) + " | " +
            one("flag_simd(hits=static misses=dynamic bypass=unreadable)", g_flag_stats, g_flag_mode.load() != 0) +
            " mismatches=" + std::to_string(g_flag_mismatch.load()) + " | " +

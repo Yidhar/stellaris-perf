@@ -68,6 +68,21 @@ struct Settings {
     // category computed once per design instead of once per component (perf_design.hpp); the same result for every
     // caller; 0 = off, 1 = on, 2 = verify
     int design_upkeep_once = 1;
+    // The game start, between the full loading bar and the main menu (perf_startup.hpp): the logger's newline
+    // conversion in one pass (same text), 0 = off, 1 = on
+    int startup_log_linear = 1;
+    // "Does this file exist" answers for the game folder, the workshop mods and the mod folder kept until the main
+    // menu (the same answers); 0 = off, 1 = on
+    int startup_file_cache = 1;
+    // Modifier definitions, global @variables: hash lookups instead of linear scans; effect instances removed by a scan
+    // from the back; no walk over the pending references for an object that owns none (same results); 0 = off, 1 = on,
+    // 2 = verify
+    int startup_lookup_hash = 1;
+    // The script reader's own slow spots: traits and static modifiers found by key through a hash, the reader's second
+    // scan of the global @variables, a scripted effect's or trigger's arguments put into its text in one pass,
+    // ReplaceAll in one pass (inline scripts), the lexer's token names extended instead of rebuilt (same results);
+    // 0 = off, 1 = on, 2 = verify
+    int startup_script_reader = 1;
     // Tooltips: 0 = built every frame (the game's behaviour), 1 = kept while nothing that could change the content has
     // happened (perf_tooltip.hpp), 2 = verify (built every frame and compared with what the cache would have shown)
     int tooltip_cache = 1;

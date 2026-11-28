@@ -1,5 +1,6 @@
 #include "perf_phase.hpp"
 #include "perf_hooks.hpp"
+#include "perf_startup.hpp"
 #include "perf_shared.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -181,6 +182,7 @@ uint64_t SessionUpdateDetour(void* session) {
 template <int P>
 uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
+    if constexpr (P == kApp) startup::OnAppUpdate();  // the game start is over (perf_startup.hpp)
     SharedStats* shared = nullptr;
     if constexpr (P == kSave) {  // the save's window, for a sampling profiler outside the game (perf_shared.hpp)
         if ((shared = Shared()) != nullptr) {

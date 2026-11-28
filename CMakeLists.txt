@@ -32,6 +32,9 @@ add_library(stellaris_perf SHARED
     perf/src/perf_tooltip.cpp
     perf/src/perf_gui.cpp
     perf/src/perf_design.cpp
+    perf/src/perf_startup.cpp
+    perf/src/perf_startup_files.cpp
+    perf/src/perf_startup_script.cpp
     perf/src/perf_input.cpp
     perf/src/perf_phase.cpp
 )

@@ -137,6 +137,57 @@ are off pass straight through to the engine.
     time and counts how often the kept answer differed. Display only: a command never gets these answers, because
     the plugin takes the GUI context away while the session runs its queued commands (the engine runs them from
     inside the GUI update when several ticks fit into one frame).
+- **Game start** (`startup_log_linear`, `startup_file_cache`, `startup_lookup_hash`, `startup_script_reader`, all
+  default `1`). Only the loading of pictures, models and sounds runs on several threads. The script databases (the
+  loading bar from 0 to 100%) and everything after the full bar (a dozen steps of `CGameApplication::InitGame`, no
+  frame drawn, so the bar looks stuck at 100%) run on the main thread alone: 13 of 24 s in the plain game, 92 of 117 s
+  with 24 mods. Much of that is the engine doing simple things slowly; the plugin acts on them as soon as the launcher
+  loads it:
+  - `startup_log_linear`: the logger turns every `\n` of a message into `\r\n` with one string replace each, which
+    moves the rest of the message every time. `CModifier::LogDefinitions` writes all modifier definitions as one 4 MB
+    message (`logs/script_documentation/modifiers.log`), 1.6 s vanilla and 3 to 8 s with large mods. The plugin inserts
+    the same bytes in one pass; the log files stay byte for byte the same.
+  - `startup_file_cache`: the virtual file system asks Windows about one path at a time. "Does this file exist" is
+    asked once per search root (the game and every mod), and to read a file it tries to open it under every root in
+    turn until one has it. With 24 mods that is 2.1 million questions about 826,000 different paths and 760,000 opens
+    that fail. While the game starts, the plugin lists a folder under the game folder, the workshop mods or the mod
+    folder once and answers from the listing: the same attributes, sizes, times and error codes as Windows gives, and
+    the open of a file that is not there fails at once with the same error. A folder missing from its parent's listing
+    is known to be missing without asking. Questions about folders themselves, links and names with letters beyond
+    ASCII that the listing does not have still go to Windows. A file the game creates or writes in such a folder
+    forgets that folder's listing; a folder it creates, or a file it deletes or renames, starts the listings over.
+    Everything is dropped at the main menu's first frame. `2` asks Windows as well and counts differences.
+  - `startup_lookup_hash`: linear searches answered without the search. Which of the ~47,000 modifier definitions has
+    a token, for every entry of every modifier block read and for every generated modifier being registered (per ship
+    size, building, job, resource); an @variable in the global scripted variables; an effect instance's removal from
+    the effect database (scanned from the back, where the instance going away nearly always is); and the resolver of
+    deferred database references, which walks every reference still waiting for its database (over 100,000 with large
+    mods) each time a trigger, effect or other script object is destroyed, looking for the ones that object owns.
+    Nearly no object owns any: the plugin remembers which objects registered one and skips the walk for the rest.
+    `2` runs the engine's search as well and counts differences.
+  - `startup_script_reader`: the script reader's own slow spots. Two lookups by key compare strings one object at a
+    time: a trait (the key against every trait of every trait group: 700,000 lookups in the plain game, 2.5 million
+    with the 24 mods) and a static modifier (asked for every entry of every modifier block read, nearly always to
+    find none); both are answered from a table key -> first object that follows the engine's arrays as they grow,
+    and a hit is checked against the object that is there now. The reader of an @variable has a second copy of the
+    scan over the global variables; `startup_lookup_hash`'s table answers it. A scripted effect or trigger that
+    takes arguments is compiled once per different call, from its text with every `$ARGUMENT$` replaced: the engine
+    replaces them one at a time and copies the whole text three times for each (134,000 texts with 1.27 million
+    arguments with the 24 mods, 119 MB of results); the plugin builds the same text in one pass. An `inline_script`
+    gets its parameters through `ReplaceAll`, one occurrence at a time, each moving the rest of the text; one pass
+    here as well (the engine still parses an inline script's text again at every use). And the lexer's table of
+    token names is emptied and filled again (10,000 built-in names and every name the scripts added, 130,000 with
+    the 24 mods) whenever a name is asked that it does not have yet; the plugin adds the missing names instead.
+    `2` does both ways and counts differences.
+
+  Measured on 4.6.0, started directly, two starts each way, the plugin loaded 5 s after the start (as the launcher
+  does), engine start-up time: vanilla 23.2 s to 16.0 s; Ancient Empire alone 53.4 s to 26.9 s; a 22-mod playset
+  54.9 s to 25.4 s; that playset with two more large mods 118.1 s to 47.4 s. The verify modes found no difference
+  (with the 24 mods: 2.85 million file answers, 126,000 skipped walks, 264,000 modifier lookups, 2.5 million trait
+  lookups, 134,000 generated texts), and the script documentation logs are byte for byte the same.
+
+  The plugin's own hooks (about 55) are enabled in one pass when it loads: MinHook suspends every thread of the game
+  for each enable, about 0.3 s apiece while the game starts, so one by one they took 9 to 17 s; now about 0.2 s.
 - **Tooltips kept instead of rebuilt every frame** (`tooltip_cache`, default `1`; `tooltip_cache_ms`, default 250).
   Every frame the tooltip manager resets its tooltip and asks for the content again, first the hovered GUI object's
   tooltip handler, then the idler (the map and what lies on it), only to compare the answer with the text already on
@@ -418,6 +469,10 @@ clones.
 | `cursor_path_cache` | `1` | galaxy view: keep the cursor's and hover indicator's path check for up to 0.5 s: `0` off, `1` on, `2` verify |
 | `design_upkeep_once` | `1` | a ship design's upkeep (it decides which design is the latest): a component category's multipliers once per design instead of once per component (same result): `0` off, `1` on, `2` verify |
 | `latest_design_cache` | `1` | the GUI's "which design is this ship's latest" kept for up to 1 s: `0` off, `1` on, `2` verify |
+| `startup_log_linear` | `1` | game start: the logger's line breaks in one pass instead of one replace per line (same text): `0` off, `1` on |
+| `startup_file_cache` | `1` | game start: the game folder, the workshop mods and the mod folder listed once per folder; "does this file exist" answered from the listings and the open of a missing file refused at once, until the main menu (same answers): `0` off, `1` on, `2` verify |
+| `startup_lookup_hash` | `1` | game start (and after): modifier definitions and global @variables found by hash, effect instances removed by a scan from the back, no walk over the pending database references for a destroyed script object that owns none (same results): `0` off, `1` on, `2` verify |
+| `startup_script_reader` | `1` | game start (and after): traits and static modifiers found by key through a hash, the reader's second scan of the global @variables, the arguments of a scripted effect or trigger put into its text in one pass, `ReplaceAll` in one pass (inline scripts), the lexer's table of token names extended instead of rebuilt (same results): `0` off, `1` on, `2` verify |
 | `tooltip_cache` | `1` | keep a tooltip's content while nothing that could change it happened: `0` off, `1` on, `2` verify |
 | `tooltip_cache_ms` | `250` | the longest a tooltip is kept, in ms of real time |
 | `flag_simd` | `1` | `0` engine scan, `1` SSE2 scan, `2` verify |

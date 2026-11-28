@@ -13,6 +13,7 @@
 // event Local\stellaris_perf_unload_<pid> instead (bench/scripts/dllctl.py unload perf): the worker removes the
 // hooks, waits for in-flight calls to drain and unloads the DLL itself.
 #include "perf_tweaks.hpp"
+#include "perf_startup.hpp"
 
 #include <windows.h>
 #include <atomic>
@@ -99,6 +100,10 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.cursor_path_cache = GetPrivateProfileIntW(L"perf", L"cursor_path_cache", 1, p);
     s.latest_design_cache = GetPrivateProfileIntW(L"perf", L"latest_design_cache", 1, p);
     s.design_upkeep_once = GetPrivateProfileIntW(L"perf", L"design_upkeep_once", 1, p);
+    s.startup_log_linear = GetPrivateProfileIntW(L"perf", L"startup_log_linear", 1, p);
+    s.startup_file_cache = GetPrivateProfileIntW(L"perf", L"startup_file_cache", 1, p);
+    s.startup_lookup_hash = GetPrivateProfileIntW(L"perf", L"startup_lookup_hash", 1, p);
+    s.startup_script_reader = GetPrivateProfileIntW(L"perf", L"startup_script_reader", 1, p);
     s.tooltip_cache = GetPrivateProfileIntW(L"perf", L"tooltip_cache", 1, p);
     s.tooltip_cache_ms = GetPrivateProfileIntW(L"perf", L"tooltip_cache_ms", 250, p);
     s.flag_simd = GetPrivateProfileIntW(L"perf", L"flag_simd", 1, p);
@@ -150,6 +155,12 @@ DWORD WINAPI Worker(LPVOID) {
     const uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
     perf::Log("stellaris_perf.dll loaded, image base 0x%llX, plugin folder %s", (unsigned long long)base,
               dir.empty() ? "(unknown: no log file, built-in defaults)" : Utf8(dir).c_str());
+    {
+        // the game-start patches act while the other hooks are still being placed (seconds): their modes first
+        const perf::Settings early = dir.empty() ? perf::Settings{} : ReadIni(dir + L"\\config\\stellaris_perf.ini");
+        perf::startup::SetModes(early.startup_log_linear, early.startup_file_cache, early.startup_lookup_hash,
+                                early.startup_script_reader);
+    }
     if (!perf::Install(base)) {
         perf::Log("hooks not installed; the DLL stays idle");
         WaitForSingleObject(g_unload_event, INFINITE);
