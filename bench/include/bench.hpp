@@ -32,6 +32,9 @@ void Uninstall();
 //   mouse <x> <y>     the engine's mouse position getter answers with this client-area point from now on (hover tests,
 //                     tooltips, the cursor and the map's picking follow it; the real cursor is not moved); "mouse off"
 //                     gives the real cursor back. status reports "hovered" (a GUI object is under the mouse) and "mouse"
+//   trace <dir>|off     from now on, read each presented frame (at most 50 a second) from the game's own back buffer:
+//                     <dir>\trace.csv gets the epoch time, the loading bar's green fraction and the brightness, and a
+//                     quarter-size f<time>.bmp when either changes (and every 2 s). <dir> has no spaces.
 // "frames" is the Present count since the DLL loaded, "t" the QueryPerformanceCounter time in
 // seconds when the command ran.
 std::string Execute(const std::string& line, unsigned timeout_ms);

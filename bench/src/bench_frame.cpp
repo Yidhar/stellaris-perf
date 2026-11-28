@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -239,6 +240,164 @@ bool CallSelect(void* idler, void* fleet) {
 
 std::string Error(const char* what) { return std::string("{\"ok\":false,\"error\":\"") + what + "\"}"; }
 
+// ---- frame trace: what the game itself drew, read from its back buffer ----------------------
+
+std::atomic<bool> g_trace{ false };
+FILE* g_trace_log = nullptr;
+char g_trace_dir[260];
+ID3D11Texture2D* g_trace_resolve = nullptr;
+ID3D11Texture2D* g_trace_staging = nullptr;
+UINT g_trace_width = 0, g_trace_height = 0;
+double g_trace_last = 0, g_trace_image_at = 0;
+float g_trace_fill = -1, g_trace_mean = -1;
+
+void StopTrace() {
+    g_trace.store(false);
+    if (g_trace_log) fclose(g_trace_log);
+    if (g_trace_resolve) g_trace_resolve->Release();
+    if (g_trace_staging) g_trace_staging->Release();
+    g_trace_log = nullptr;
+    g_trace_resolve = g_trace_staging = nullptr;
+    g_trace_width = g_trace_height = 0;
+}
+
+bool StartTrace(const char* dir) {
+    StopTrace();
+    snprintf(g_trace_dir, sizeof g_trace_dir, "%s", dir);
+    char path[300];
+    snprintf(path, sizeof path, "%s\\trace.csv", dir);
+    g_trace_log = fopen(path, "w");
+    if (!g_trace_log) return false;
+    fputs("t,fill,mean\n", g_trace_log);
+    g_trace_fill = g_trace_mean = -1;
+    g_trace_last = g_trace_image_at = 0;
+    g_trace.store(true);
+    return true;
+}
+
+double EpochSeconds() {
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    const uint64_t v = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    return (double)(v - 116444736000000000ULL) / 1e7;
+}
+
+// quarter size, 24-bit
+void WriteBmp(double t, const uint8_t* pixels, UINT pitch, UINT width, UINT height, bool bgra) {
+    const UINT w = width / 4, h = height / 4, row = (w * 3 + 3) & ~3u;
+    char path[320];
+    snprintf(path, sizeof path, "%s\\f%.3f.bmp", g_trace_dir, t);
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    BITMAPFILEHEADER fh = {};
+    BITMAPINFOHEADER ih = {};
+    fh.bfType = 0x4D42;
+    fh.bfOffBits = sizeof fh + sizeof ih;
+    fh.bfSize = fh.bfOffBits + row * h;
+    ih.biSize = sizeof ih;
+    ih.biWidth = (LONG)w;
+    ih.biHeight = (LONG)h;
+    ih.biPlanes = 1;
+    ih.biBitCount = 24;
+    fwrite(&fh, sizeof fh, 1, f);
+    fwrite(&ih, sizeof ih, 1, f);
+    std::string line(row, '\0');
+    for (UINT y = 0; y < h; ++y) {
+        const uint8_t* src = pixels + (size_t)(h - 1 - y) * 4 * pitch;
+        for (UINT x = 0; x < w; ++x) {
+            const uint8_t* p = src + (size_t)x * 16;
+            line[x * 3 + 0] = (char)p[bgra ? 0 : 2];
+            line[x * 3 + 1] = (char)p[1];
+            line[x * 3 + 2] = (char)p[bgra ? 2 : 0];
+        }
+        fwrite(line.data(), 1, row, f);
+    }
+    fclose(f);
+}
+
+void TracePixels(const uint8_t* pixels, UINT pitch, UINT width, UINT height, bool bgra) {
+    // the loading bar: bottom centre, a green fill
+    float fill = 0;
+    const UINT x0 = width * 30 / 100, x1 = width * 70 / 100;
+    for (UINT y = height * 84 / 100; y < height * 97 / 100; y += 3) {
+        const uint8_t* row = pixels + (size_t)y * pitch;
+        UINT green = 0;
+        for (UINT x = x0; x < x1; ++x) {
+            const int r = row[x * 4 + (bgra ? 2 : 0)], g = row[x * 4 + 1], b = row[x * 4 + (bgra ? 0 : 2)];
+            if (g > 70 && g * 100 > r * 135 && g * 100 > b * 115) ++green;
+        }
+        const float f = (float)green / (float)(x1 - x0);
+        if (f > fill) fill = f;
+    }
+    uint64_t sum = 0, n = 0;
+    for (UINT y = 0; y < height; y += 40)
+        for (UINT x = 0; x < width; x += 40, ++n) {
+            const uint8_t* p = pixels + (size_t)y * pitch + (size_t)x * 4;
+            sum += p[0] + p[1] + p[2];
+        }
+    const float mean = n ? (float)sum / (float)(n * 3) : 0;
+    const double t = EpochSeconds();
+    fprintf(g_trace_log, "%.3f,%.4f,%.1f\n", t, fill, mean);
+    fflush(g_trace_log);
+    if (fabsf(fill - g_trace_fill) >= 0.01f || fabsf(mean - g_trace_mean) >= 5 || t - g_trace_image_at >= 2) {
+        WriteBmp(t, pixels, pitch, width, height, bgra);
+        g_trace_fill = fill;
+        g_trace_mean = mean;
+        g_trace_image_at = t;
+    }
+}
+
+void TraceFrame(IDXGISwapChain* swap_chain) {
+    const double now = Now();
+    if (now - g_trace_last < 0.02) return;
+    g_trace_last = now;
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    back->GetDevice(&device);
+    if (device) device->GetImmediateContext(&context);
+    D3D11_TEXTURE2D_DESC desc;
+    back->GetDesc(&desc);
+    const bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    const bool rgba = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    if (context && (bgra || rgba)) {
+        if (desc.Width != g_trace_width || desc.Height != g_trace_height) {
+            if (g_trace_resolve) g_trace_resolve->Release();
+            if (g_trace_staging) g_trace_staging->Release();
+            g_trace_resolve = g_trace_staging = nullptr;
+            D3D11_TEXTURE2D_DESC d = desc;
+            d.SampleDesc.Count = 1;
+            d.SampleDesc.Quality = 0;
+            d.BindFlags = 0;
+            d.MiscFlags = 0;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            d.CPUAccessFlags = 0;
+            device->CreateTexture2D(&d, nullptr, &g_trace_resolve);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            device->CreateTexture2D(&d, nullptr, &g_trace_staging);
+            g_trace_width = desc.Width;
+            g_trace_height = desc.Height;
+        }
+        if (g_trace_resolve && g_trace_staging) {
+            if (desc.SampleDesc.Count > 1)
+                context->ResolveSubresource(g_trace_resolve, 0, back, 0, desc.Format);
+            else
+                context->CopyResource(g_trace_resolve, back);
+            context->CopyResource(g_trace_staging, g_trace_resolve);
+            D3D11_MAPPED_SUBRESOURCE map;
+            if (SUCCEEDED(context->Map(g_trace_staging, 0, D3D11_MAP_READ, 0, &map))) {
+                TracePixels((const uint8_t*)map.pData, map.RowPitch, desc.Width, desc.Height, bgra);
+                context->Unmap(g_trace_staging, 0);
+            }
+        }
+    }
+    if (context) context->Release();
+    if (device) device->Release();
+    back->Release();
+}
+
 std::string Run(const std::string& line) {
     char cmd[32] = {};
     int arg = 0;
@@ -287,6 +446,16 @@ std::string Run(const std::string& line) {
         snprintf(buf, sizeof buf, "{\"ok\":true,\"fleet\":%u,\"ships\":%u}", id, ships);
         return buf;
     }
+    if (!strcmp(cmd, "trace")) {
+        char dir[260] = {};
+        if (sscanf(line.c_str(), "%31s %259s", cmd, dir) < 2) return Error("missing argument");
+        if (!strcmp(dir, "off")) {
+            StopTrace();
+            return Status();
+        }
+        if (!StartTrace(dir)) return Error("could not write there");
+        return Status();
+    }
     if (!strcmp(cmd, "save")) {
         char name[32] = {};
         if (sscanf(line.c_str(), "%31s %31s", cmd, name) < 2) return Error("missing argument");
@@ -322,6 +491,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swap_chain, UINT sync_inte
     g_in_present.fetch_add(1);
     g_frames.fetch_add(1, std::memory_order_relaxed);
     DrainTasks();
+    if (g_trace) TraceFrame(swap_chain);
     const HRESULT hr = g_orig_present(swap_chain, sync_interval, flags);
     g_in_present.fetch_sub(1);
     return hr;
@@ -423,6 +593,7 @@ void Uninstall() {
     // after it are microseconds, the sleep covers them
     for (int i = 0; i < 500 && g_in_present.load() != 0; ++i) Sleep(10);
     Sleep(200);
+    StopTrace();
     // wake anyone still waiting for a command; it will time out
     std::lock_guard<std::mutex> lock(g_tasks_mutex);
     g_tasks.clear();
