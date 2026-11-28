@@ -1,4 +1,5 @@
 #include "perf_weight.hpp"
+#include "perf_hooks.hpp"
 #include "stellaris_sdk.hpp"
 #include "perf_ai.hpp"
 #include "perf_tweaks.hpp"
@@ -86,7 +87,7 @@ void* Detour(void* weight, void* out, const void* scope) {
 
 bool Install(uintptr_t base) {
     const LPVOID target = (LPVOID)(base + kRvaGetRawFactor);
-    if (MH_CreateHook(target, (LPVOID)&Detour, (LPVOID*)&g_orig) != MH_OK || MH_EnableHook(target) != MH_OK) {
+    if (MH_CreateHook(target, (LPVOID)&Detour, (LPVOID*)&g_orig) != MH_OK || perf::EnableHook(target) != MH_OK) {
         Log("weight: could not hook CMeanTimeToHappen::GetRawFactor; ai_weight_cache unavailable");
         return false;
     }

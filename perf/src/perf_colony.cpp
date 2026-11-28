@@ -1,4 +1,5 @@
 #include "perf_colony.hpp"
+#include "perf_hooks.hpp"
 #include "perf_nodes.hpp"
 #include "perf_shared.hpp"
 #include "perf_tweaks.hpp"
@@ -415,7 +416,7 @@ bool Install(uintptr_t base) {
     if (MH_CreateHook(update, (LPVOID)&UpdateDetour, (LPVOID*)&g_orig_update) != MH_OK ||
         MH_CreateHook(cached, (LPVOID)&CachedDetour, (LPVOID*)&g_orig_cached) != MH_OK ||
         MH_CreateHook(monthly, (LPVOID)&MonthlyDetour, (LPVOID*)&g_orig_monthly) != MH_OK ||
-        MH_EnableHook(update) != MH_OK || MH_EnableHook(cached) != MH_OK || MH_EnableHook(monthly) != MH_OK) {
+        perf::EnableHook(update) != MH_OK || perf::EnableHook(cached) != MH_OK || perf::EnableHook(monthly) != MH_OK) {
         Log("colony: could not hook; colony_monthly_batch unavailable");
         return false;
     }
@@ -436,7 +437,7 @@ bool Install(uintptr_t base) {
         const LPVOID cc = (LPVOID)(base + kRvaColonyCalc), pc = (LPVOID)(base + kRvaPlanetCalc);
         if (MH_CreateHook(cc, (LPVOID)&ColonyCalcDetour, (LPVOID*)&g_orig_colony_calc) == MH_OK &&
             MH_CreateHook(pc, (LPVOID)&PlanetCalcDetour, (LPVOID*)&g_orig_planet_calc) == MH_OK &&
-            MH_EnableHook(cc) == MH_OK && MH_EnableHook(pc) == MH_OK) {
+            perf::EnableHook(cc) == MH_OK && perf::EnableHook(pc) == MH_OK) {
             g_calc_installed = true;
             Log("colony: hooked the colony and planet modifier rebuilds (node_rebuilds statistics)");
         } else {

@@ -1,4 +1,5 @@
 #include "perf_phase.hpp"
+#include "perf_hooks.hpp"
 #include "perf_shared.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -292,7 +293,7 @@ bool Install(uintptr_t base) {
             Log("phase: %s at RVA 0x%llX is not a function start; not timed", t.name, (unsigned long long)t.rva);
             continue;
         }
-        if (MH_CreateHook(p, t.detour, (LPVOID*)&g_orig[t.phase]) != MH_OK || MH_EnableHook(p) != MH_OK) {
+        if (MH_CreateHook(p, t.detour, (LPVOID*)&g_orig[t.phase]) != MH_OK || perf::EnableHook(p) != MH_OK) {
             Log("phase: could not hook %s; not timed", t.name);
             g_orig[t.phase] = nullptr;
             continue;

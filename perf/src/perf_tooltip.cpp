@@ -1,4 +1,5 @@
 #include "perf_tooltip.hpp"
+#include "perf_hooks.hpp"
 #include "perf_engine.hpp"
 #include "perf_input.hpp"
 #include "perf_phase.hpp"
@@ -312,7 +313,7 @@ bool detail::InstallAt(uint8_t* handler_site, uint8_t* idler_site, void* assign)
     // MinHook replaces the first five bytes of each call by a jump (through its relay near the code) to the thunk; all
     // other threads are stopped while it writes, and MH_DisableHook puts the bytes back the same way.
     const bool created = MH_CreateHook(handler_site, thunks, nullptr) == MH_OK && MH_CreateHook(idler_site, thunks + kThunkSize, nullptr) == MH_OK;
-    if (!created || MH_EnableHook(handler_site) != MH_OK || MH_EnableHook(idler_site) != MH_OK) {
+    if (!created || perf::EnableHook(handler_site) != MH_OK || perf::EnableHook(idler_site) != MH_OK) {
         MH_RemoveHook(handler_site);
         MH_RemoveHook(idler_site);
         Log("tooltip: could not hook the provider calls; the cache stays off");

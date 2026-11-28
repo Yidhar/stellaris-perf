@@ -1,4 +1,5 @@
 #include "perf_writer.hpp"
+#include "perf_hooks.hpp"
 #include "perf_engine.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -289,7 +290,7 @@ bool Install(uintptr_t base) {
         }
     }
     for (const HookSpec& h : hooks) {
-        if (MH_EnableHook((LPVOID)(base + h.rva)) != MH_OK) {
+        if (perf::EnableHook((LPVOID)(base + h.rva)) != MH_OK) {
             Log("writer: could not enable the hook on %s; save_fast_writer unavailable", h.name);
             return false;
         }

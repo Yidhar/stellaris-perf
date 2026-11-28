@@ -1,4 +1,5 @@
 #include "perf_ai.hpp"
+#include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_shared.hpp"
 #include "stellaris_sdk.hpp"
@@ -239,7 +240,7 @@ bool Install(uintptr_t base) {
     } while ((q1.QuadPart - q0.QuadPart) * 1000 < f.QuadPart * 20);
     g_tsc_per_ms = (__rdtsc() - t0) / 20;
     const LPVOID par = (LPVOID)(base + kRvaUpdateAIParallel);
-    if (MH_CreateHook(par, (LPVOID)&ParallelDetour, (LPVOID*)&g_orig_parallel) != MH_OK || MH_EnableHook(par) != MH_OK) {
+    if (MH_CreateHook(par, (LPVOID)&ParallelDetour, (LPVOID*)&g_orig_parallel) != MH_OK || perf::EnableHook(par) != MH_OK) {
         Log("ai: could not hook UpdateAIParallel; ai_parallel_lpt unavailable");
         return false;
     }
@@ -247,7 +248,7 @@ bool Install(uintptr_t base) {
     Log("ai: hooked UpdateAIParallel (ai_parallel_lpt); the per-country updates are hooked per AI class when first seen");
     {
         const LPVOID ctor = (LPVOID)(base + kRvaDescriptorCtor);
-        if (MH_CreateHook(ctor, (LPVOID)&DescriptorDetour, (LPVOID*)&g_orig_descriptor) != MH_OK || MH_EnableHook(ctor) != MH_OK) {
+        if (MH_CreateHook(ctor, (LPVOID)&DescriptorDetour, (LPVOID*)&g_orig_descriptor) != MH_OK || perf::EnableHook(ctor) != MH_OK) {
             Log("ai: could not hook CPdxParallelForDescriptor's constructor; ai_nested_inline unavailable");
         } else {
             g_descriptor_hooked = true;

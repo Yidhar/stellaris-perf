@@ -1,4 +1,5 @@
 #include "perf_gui.hpp"
+#include "perf_hooks.hpp"
 #include "perf_engine.hpp"
 #include "perf_input.hpp"
 #include "perf_tweaks.hpp"
@@ -198,7 +199,7 @@ bool CanMoveDetour(const void* manager, const void* system, void* ai_cache, void
 
 bool Hook(uintptr_t rva, void* detour, void** original, const char* name) {
     void* target = (void*)(g_base + rva);
-    if (MH_CreateHook(target, detour, original) != MH_OK || MH_EnableHook(target) != MH_OK) {
+    if (MH_CreateHook(target, detour, original) != MH_OK || perf::EnableHook(target) != MH_OK) {
         Log("gui: could not hook %s at RVA 0x%llX", name, (unsigned long long)rva);
         return false;
     }

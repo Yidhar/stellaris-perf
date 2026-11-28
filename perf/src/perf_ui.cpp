@@ -1,4 +1,5 @@
 #include "perf_ui.hpp"
+#include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_phase.hpp"
 #include "stellaris_sdk.hpp"
@@ -75,7 +76,7 @@ bool Install(uintptr_t base) {
         g_tsc_per_sec = (double)(t1 - t0) * (double)f.QuadPart / (double)(q1.QuadPart - q0.QuadPart);
     }
     g_target = (uint8_t*)(base + kRvaFrame);
-    if (MH_CreateHook(g_target, (LPVOID)&FrameDetour, (LPVOID*)&g_orig) != MH_OK || MH_EnableHook(g_target) != MH_OK) {
+    if (MH_CreateHook(g_target, (LPVOID)&FrameDetour, (LPVOID*)&g_orig) != MH_OK || perf::EnableHook(g_target) != MH_OK) {
         Log("ui: could not hook the frame function");
         g_target = nullptr;
         return false;

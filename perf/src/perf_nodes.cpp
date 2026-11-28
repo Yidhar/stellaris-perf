@@ -1,4 +1,5 @@
 #include "perf_nodes.hpp"
+#include "perf_hooks.hpp"
 #include "perf_engine.hpp"
 #include "perf_shared.hpp"
 #include "perf_tweaks.hpp"
@@ -828,8 +829,8 @@ bool Install(uintptr_t base) {
     ResetTables();
     const LPVOID inv = (LPVOID)(base + kRvaInvalidateChildren), clr = (LPVOID)(base + kRvaModifierClear);
     if (MH_CreateHook(inv, (LPVOID)&InvalidateChildrenDetour, (LPVOID*)&g_orig_inv) != MH_OK ||
-        MH_CreateHook(clr, (LPVOID)&ModifierClearDetour, (LPVOID*)&g_orig_clear) != MH_OK || MH_EnableHook(inv) != MH_OK ||
-        MH_EnableHook(clr) != MH_OK) {
+        MH_CreateHook(clr, (LPVOID)&ModifierClearDetour, (LPVOID*)&g_orig_clear) != MH_OK || perf::EnableHook(inv) != MH_OK ||
+        perf::EnableHook(clr) != MH_OK) {
         Log("nodes: could not hook; node_trace unavailable");
         return false;
     }

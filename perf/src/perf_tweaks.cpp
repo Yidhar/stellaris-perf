@@ -1,4 +1,5 @@
 #include "perf_tweaks.hpp"
+#include "perf_hooks.hpp"
 #include "perf_engine.hpp"
 #include "perf_shared.hpp"
 #include "perf_phase.hpp"
@@ -1488,7 +1489,7 @@ std::string ScopeStats() {
 }
 
 bool Hook(uintptr_t target, void* detour, void** original, const char* name) {
-    if (MH_CreateHook((LPVOID)target, detour, original) != MH_OK || MH_EnableHook((LPVOID)target) != MH_OK) {
+    if (MH_CreateHook((LPVOID)target, detour, original) != MH_OK || perf::EnableHook((LPVOID)target) != MH_OK) {
         Log("could not hook %s at 0x%llX", name, (unsigned long long)target);
         return false;
     }
@@ -1521,6 +1522,9 @@ bool Install(uintptr_t base) {
         Log("MH_Initialize failed (%d)", (int)st);
         return false;
     }
+    // the hooks are queued and enabled at the end with one thread suspension (perf_hooks.hpp)
+    t_hook_batch = true;
+    t_hook_queued = 0;
     bool ok = Hook(base + sdk::fn::CGameState_HandleTurnTick, (void*)&HandleTurnTickDetour,
                    (void**)&g_orig_turn_tick, "CGameState::HandleTurnTick");
     ok = Hook(base + sdk::fn::CCountry_CalcOurOpinionOfOther, (void*)&CalcOpinionDetour,
@@ -1565,6 +1569,14 @@ bool Install(uintptr_t base) {
         ui::Install(base);
         phase::Install(base);
     }
+    t_hook_batch = false;
+    const uint64_t t0 = GetTickCount64();
+    const MH_STATUS applied = MH_ApplyQueued();
+    if (applied != MH_OK) {
+        Log("could not enable the %d queued hooks (MinHook status %d); the plugin stays idle", t_hook_queued, (int)applied);
+        return false;
+    }
+    Log("%d hooks enabled in one pass (%llu ms)", t_hook_queued, (unsigned long long)(GetTickCount64() - t0));
     return ok;
 }
 

@@ -1,4 +1,5 @@
 #include "perf_save.hpp"
+#include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
@@ -252,8 +253,8 @@ bool Install(uintptr_t base) {
     SelfTest();
     const LPVOID sp = (LPVOID)(base + kRvaSprintf), snp = (LPVOID)(base + kRvaSnprintf);
     if (MH_CreateHook(sp, (LPVOID)&SprintfDetour, (LPVOID*)&g_orig_sprintf) != MH_OK ||
-        MH_CreateHook(snp, (LPVOID)&SnprintfDetour, (LPVOID*)&g_orig_snprintf) != MH_OK || MH_EnableHook(sp) != MH_OK ||
-        MH_EnableHook(snp) != MH_OK) {
+        MH_CreateHook(snp, (LPVOID)&SnprintfDetour, (LPVOID*)&g_orig_snprintf) != MH_OK || perf::EnableHook(sp) != MH_OK ||
+        perf::EnableHook(snp) != MH_OK) {
         Log("save: could not hook the sprintf / snprintf thunks; save_fast_format unavailable");
         return false;
     }

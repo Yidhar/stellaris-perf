@@ -1,4 +1,5 @@
 #include "perf_jobs.hpp"
+#include "perf_hooks.hpp"
 #include "stellaris_sdk.hpp"
 #include "perf_colony.hpp"
 #include "perf_shared.hpp"
@@ -227,7 +228,7 @@ bool Install(uintptr_t base) {
         g_second[i] = base + kSecondCalls[i] + 5;
     }
     const LPVOID target = (LPVOID)(base + kRvaUpdatePopJobs);
-    if (MH_CreateHook(target, (LPVOID)&Detour, (LPVOID*)&g_orig) != MH_OK || MH_EnableHook(target) != MH_OK) {
+    if (MH_CreateHook(target, (LPVOID)&Detour, (LPVOID*)&g_orig) != MH_OK || perf::EnableHook(target) != MH_OK) {
         Log("jobs: could not hook NPlanetJobs::UpdatePopJobs; pop_jobs_single_pass unavailable");
         return false;
     }
@@ -236,7 +237,7 @@ bool Install(uintptr_t base) {
     const LPVOID faction = (LPVOID)(base + kRvaUpdateSupportAndApproval), monthly = (LPVOID)(base + kRvaColonyMonthlyUpdate);
     if (MH_CreateHook(faction, (LPVOID)&FactionDetour, (LPVOID*)&g_orig_faction) != MH_OK ||
         MH_CreateHook(monthly, (LPVOID)&ColonyMonthlyDetour, (LPVOID*)&g_orig_colony_monthly) != MH_OK ||
-        MH_EnableHook(faction) != MH_OK || MH_EnableHook(monthly) != MH_OK) {
+        perf::EnableHook(faction) != MH_OK || perf::EnableHook(monthly) != MH_OK) {
         Log("jobs: could not hook CPopFaction::UpdateSupportAndApproval / NColonyUpdate::MonthlyUpdate; pop_faction_batch unavailable");
         return true;
     }
