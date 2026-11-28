@@ -16,6 +16,7 @@
 #include "perf_ui.hpp"
 #include "perf_tooltip.hpp"
 #include "perf_gui.hpp"
+#include "perf_design.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
 
@@ -1556,6 +1557,7 @@ bool Install(uintptr_t base) {
                            "CFleetViewEntry::OnUpdate");
         tooltip::Install(base);
         gui::Install(base);
+        design::Install(base);
         alloc::Install(base);
         combat::Install(base);
         colony::Install(base);
@@ -1630,6 +1632,8 @@ void Apply(const Settings& s) {
     if (g_fv_on.exchange(s.ui_power_cache) != s.ui_power_cache) g_gen.fetch_add(1);
     gui::SetUpgradeMode(s.fleet_upgrade_cache);
     gui::SetPathMode(s.cursor_path_cache);
+    design::SetCacheMode(s.latest_design_cache);
+    design::SetOnceMode(s.design_upkeep_once);
     g_reinforce_ms = s.fleet_manager_reinforce_ms;
     tooltip::SetMode(s.tooltip_cache);
     tooltip::SetMaxAgeMs(s.tooltip_cache_ms);
@@ -1688,6 +1692,8 @@ void Apply(const Settings& s) {
         shared->ui_power_cache = s.ui_power_cache;
         shared->fleet_upgrade_cache = gui::Installed() ? s.fleet_upgrade_cache : -1;
         shared->cursor_path_cache = gui::Installed() ? s.cursor_path_cache : -1;
+        shared->latest_design_cache = design::CacheInstalled() ? s.latest_design_cache : -1;
+        shared->design_upkeep_once = design::OnceInstalled() ? s.design_upkeep_once : -1;
         shared->fleet_view_hooked = g_fv_hooked ? 1 : 0;
         shared->tooltip_cache = tooltip::Installed() ? s.tooltip_cache : -1;
         shared->tooltip_cache_ms = s.tooltip_cache_ms;
@@ -1713,11 +1719,12 @@ bool SetUserSettings(const Settings& s) {
     Apply(s);
     Log("settings: frame_smoothing=%d opinion_cache=%d rule_cache=%d fleet_manager_cache=%d "
         "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d fleet_parallel_grain1=%d modifier_flush=%d "
-        "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d",
+        "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d "
+        "latest_design_cache=%d design_upkeep_once=%d",
         s.frame_smoothing, (int)s.opinion_cache, s.rule_cache, (int)s.fleet_manager_cache,
         s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, (int)s.fleet_parallel_grain1,
         s.modifier_flush, (int)s.profile, (int)s.ui_power_cache, s.tooltip_cache, s.tooltip_cache_ms, s.fleet_upgrade_cache,
-        s.cursor_path_cache);
+        s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once);
     return true;
 }
 
@@ -1756,6 +1763,18 @@ void Publish() {
         shared->path_asked = gc.path_asked;
         shared->path_mismatches = gc.path_mismatches;
         shared->path_ns = (uint64_t)((double)gc.path_cycles * g_ms_per_cycle * 1e6);
+        const design::Counters dc = design::Read();
+        shared->latest_kept = dc.latest_kept;
+        shared->latest_asked = dc.latest_asked;
+        shared->latest_mismatches = dc.latest_mismatches;
+        shared->latest_ns = (uint64_t)((double)dc.latest_cycles * g_ms_per_cycle * 1e6);
+        shared->design_value_kept = dc.value_kept;
+        shared->design_value_asked = dc.value_asked;
+        shared->design_value_mismatches = dc.value_mismatches;
+        shared->design_value_ns = (uint64_t)((double)dc.value_cycles * g_ms_per_cycle * 1e6);
+        shared->upkeep_once_kept = dc.once_kept;
+        shared->upkeep_once_computed = dc.once_computed;
+        shared->upkeep_once_mismatches = dc.once_mismatches;
         const tooltip::Counters tc = tooltip::Read();
         shared->tooltip_kept = tc.kept;
         shared->tooltip_built = tc.built;
@@ -1838,6 +1857,7 @@ std::string StatsLine() {
                                     : std::string()) + " | " +
            one("fleet_manager_cache", g_fm_stats, g_fm_on) + " | " +
            one("ui_power_cache", g_fv_stats, g_fv_on) + " | " + tooltip::Stats(g_ms_per_cycle) + " | " + gui::Stats(g_ms_per_cycle) + " | " +
+           design::Stats(g_ms_per_cycle) + " | " +
            one("reinforce_throttle(hits=skipped)", g_reinforce_stats, g_reinforce_ms.load() > 0) + " | " +
            one("flag_simd(hits=static misses=dynamic bypass=unreadable)", g_flag_stats, g_flag_mode.load() != 0) +
            " mismatches=" + std::to_string(g_flag_mismatch.load()) + " | " +

@@ -60,6 +60,14 @@ struct Settings {
     // frame) answered from the last one for the same fleet and system, for at most half a second (perf_gui.hpp);
     // 0 = off, 1 = on, 2 = verify
     int cursor_path_cache = 1;
+    // "Which design is this ship's latest" (perf_design.hpp): the answers the per-frame GUI asks for again (the fleet
+    // window's upgrade button, the outliner's fleet rows) kept for at most a second, a game day and until 100 ms
+    // after a key or mouse button changed; 0 = off, 1 = on, 2 = verify
+    int latest_design_cache = 1;
+    // A ship design's upkeep of one resource, which decides that question: the upkeep multipliers of a component
+    // category computed once per design instead of once per component (perf_design.hpp); the same result for every
+    // caller; 0 = off, 1 = on, 2 = verify
+    int design_upkeep_once = 1;
     // Tooltips: 0 = built every frame (the game's behaviour), 1 = kept while nothing that could change the content has
     // happened (perf_tooltip.hpp), 2 = verify (built every frame and compared with what the cache would have shown)
     int tooltip_cache = 1;

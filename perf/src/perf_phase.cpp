@@ -163,6 +163,19 @@ struct GuiScope<true> {
     ~GuiScope() { --t_gui_depth; }
 };
 
+// CSession::Update: the queued commands run here, never as part of the GUI (perf_phase.hpp).
+using FnSessionUpdate = uint64_t (*)(void* session);
+FnSessionUpdate g_orig_session_update = nullptr;
+struct GuiPause {
+    const int depth = t_gui_depth;
+    GuiPause() { t_gui_depth = 0; }
+    ~GuiPause() { t_gui_depth = depth; }
+};
+uint64_t SessionUpdateDetour(void* session) {
+    const GuiPause pause;
+    return g_orig_session_update(session);
+}
+
 // Forwards four register and four stack arguments, enough for every function here; no floating point is touched, so
 // xmm arguments and results pass through untouched.
 template <int P>
@@ -246,6 +259,7 @@ int SuspendGui() {
     return depth;
 }
 void ResumeGui(int depth) { t_gui_depth = depth; }
+bool CommandsOutsideGui() { return g_orig_session_update != nullptr; }
 
 namespace {
 
@@ -302,6 +316,15 @@ bool Install(uintptr_t base) {
     }
     g_installed.store(hooked > 0);
     Log("phase: %d of %d entry points hooked", hooked, (int)(sizeof kTargets / sizeof kTargets[0]));
+    {
+        void* const session_update = (void*)(base + sdk::fn::CSession_Update);
+        if (!IsFunctionStart(sdk::fn::CSession_Update) ||
+            MH_CreateHook(session_update, (void*)&SessionUpdateDetour, (LPVOID*)&g_orig_session_update) != MH_OK ||
+            perf::EnableHook(session_update) != MH_OK) {
+            g_orig_session_update = nullptr;
+            Log("phase: could not hook CSession::Update; the GUI caches a command could ask stay off");
+        }
+    }
     return hooked > 0;
 }
 

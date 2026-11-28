@@ -97,6 +97,8 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.ui_power_cache = GetPrivateProfileIntW(L"perf", L"ui_power_cache", 1, p) != 0;
     s.fleet_upgrade_cache = GetPrivateProfileIntW(L"perf", L"fleet_upgrade_cache", 1, p);
     s.cursor_path_cache = GetPrivateProfileIntW(L"perf", L"cursor_path_cache", 1, p);
+    s.latest_design_cache = GetPrivateProfileIntW(L"perf", L"latest_design_cache", 1, p);
+    s.design_upkeep_once = GetPrivateProfileIntW(L"perf", L"design_upkeep_once", 1, p);
     s.tooltip_cache = GetPrivateProfileIntW(L"perf", L"tooltip_cache", 1, p);
     s.tooltip_cache_ms = GetPrivateProfileIntW(L"perf", L"tooltip_cache_ms", 250, p);
     s.flag_simd = GetPrivateProfileIntW(L"perf", L"flag_simd", 1, p);

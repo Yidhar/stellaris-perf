@@ -85,6 +85,20 @@ struct SharedStats {
     uint64_t path_asked;
     uint64_t path_mismatches;
     uint64_t path_ns;
+    // "which design is the latest" (perf_design.hpp): the applied settings (0 off, 1 on, 2 verify; -1 = unavailable)
+    int32_t latest_design_cache;
+    int32_t design_upkeep_once;
+    uint64_t latest_kept;              // GetLatestShipDesign inside the GUI: answered from the cache / by the engine
+    uint64_t latest_asked;
+    uint64_t latest_mismatches;        // verify
+    uint64_t latest_ns;                // time inside the engine's lookup
+    uint64_t design_value_kept;        // a design's upkeep value: from the GUI's cache / evaluated (any caller, any thread)
+    uint64_t design_value_asked;
+    uint64_t design_value_mismatches;  // verify
+    uint64_t design_value_ns;          // time inside the engine's evaluations
+    uint64_t upkeep_once_kept;         // category multipliers inside the evaluations: reused / computed
+    uint64_t upkeep_once_computed;
+    uint64_t upkeep_once_mismatches;   // verify
 };
 #pragma pack(pop)
 

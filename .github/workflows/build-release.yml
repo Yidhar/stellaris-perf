@@ -49,6 +49,9 @@ jobs:
       # the tooltip cache's call-site hooks and logic against a stand-in for the engine's code (no game needed)
       - name: Offline test
         run: build\Release\tooltip_test.exe
+      # the design ranking's hooks, per-evaluation multipliers and GUI cache, likewise
+      - name: Offline test (design ranking)
+        run: build\Release\design_test.exe
 
       # ---- packages
       - name: Package

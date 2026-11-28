@@ -64,6 +64,12 @@ struct GuiContext {
 // The tick detour brackets the simulation with these: a tick is never "inside the GUI", the frames it draws are again.
 int SuspendGui();
 void ResumeGui(int depth);
+// Whether commands are kept out of the GUI context. CSession::Update runs the queued commands (the players' orders
+// and the simulation's day); the application's update calls it, and so does the in-game idler's update when several
+// ticks fit into one frame, which is inside the GUI context. Its hook suspends the context for the call (the frames a
+// tick draws open it again), so no command is answered from a cache meant for the display. False when the hook could
+// not be placed: caches that a command could ask stay off then.
+bool CommandsOutsideGui();
 // After HandleTurnTick returned: attributes the tick to its game day and closes the day when the date moved on.
 void OnTickEnd();
 // Written by the plugin's worker thread every few seconds while enabled: logs\stellaris_perf_phases.json.

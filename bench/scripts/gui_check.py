@@ -1,5 +1,6 @@
-"""Live check of the GUI caches (ui_power_cache, tooltip_cache, fleet_upgrade_cache, cursor_path_cache) without the
-real mouse or keyboard: the bench DLL selects a fleet and answers the engine's mouse position query.
+"""Live check of the GUI caches (ui_power_cache, tooltip_cache, fleet_upgrade_cache, cursor_path_cache,
+latest_design_cache with design_upkeep_once) without the real mouse or keyboard: the bench DLL selects a fleet and
+answers the engine's mouse position query.
 
     python gui_check.py load [--save fmbase] [--folder 11_638438808]   start the game on the save, mods off, and select
                                                                        the player's largest fleet (the fleet window opens)
@@ -39,10 +40,12 @@ FILES = ("dlc_load.json", "continue_game.json")
 LOG = os.path.join(benchlib.PERF_LOGS, "stellaris_perf.log")
 COUNTERS = ("fleet_view_updates", "fleet_view_ns", "ui_power_hits", "ui_power_misses", "tooltip_kept", "tooltip_built", "tooltip_bypassed",
             "tooltip_mismatches", "tooltip_build_ns", "upgrade_kept", "upgrade_asked", "upgrade_mismatches", "upgrade_ns", "path_kept",
-            "path_asked", "path_mismatches", "path_ns")
-OFF = dict(ui_power_cache=0, tooltip_cache=0, fleet_upgrade_cache=0, cursor_path_cache=0)
-ON = dict(ui_power_cache=1, tooltip_cache=1, fleet_upgrade_cache=1, cursor_path_cache=1)
-VERIFY = dict(ui_power_cache=1, tooltip_cache=2, fleet_upgrade_cache=2, cursor_path_cache=2)
+            "path_asked", "path_mismatches", "path_ns", "latest_kept", "latest_asked", "latest_mismatches", "latest_ns",
+            "design_value_kept", "design_value_asked", "design_value_mismatches", "design_value_ns", "upkeep_once_kept",
+            "upkeep_once_computed", "upkeep_once_mismatches")
+OFF = dict(ui_power_cache=0, tooltip_cache=0, fleet_upgrade_cache=0, cursor_path_cache=0, latest_design_cache=0, design_upkeep_once=0)
+ON = dict(ui_power_cache=1, tooltip_cache=1, fleet_upgrade_cache=1, cursor_path_cache=1, latest_design_cache=1, design_upkeep_once=1)
+VERIFY = dict(ui_power_cache=1, tooltip_cache=2, fleet_upgrade_cache=2, cursor_path_cache=2, latest_design_cache=2, design_upkeep_once=2)
 
 
 # ---- the player's fleets, from the save ---------------------------------------------------------------------------
@@ -120,7 +123,11 @@ def show(label, d):
           f" | tooltip kept {d['tooltip_kept']} built {d['tooltip_built']} mismatches {d['tooltip_mismatches']} "
           f"({ms(d['tooltip_build_ns'], asked)} ms per provider call) | upgrade kept {d['upgrade_kept']} asked {d['upgrade_asked']} mismatches "
           f"{d['upgrade_mismatches']} ({ms(d['upgrade_ns'], d['upgrade_asked'])} ms each) | path kept {d['path_kept']} asked {d['path_asked']} "
-          f"mismatches {d['path_mismatches']} ({ms(d['path_ns'], d['path_asked'])} ms each)", flush=True)
+          f"mismatches {d['path_mismatches']} ({ms(d['path_ns'], d['path_asked'])} ms each) | latest design kept {d['latest_kept']} asked "
+          f"{d['latest_asked']} mismatches {d['latest_mismatches']} ({ms(d['latest_ns'], d['latest_asked'])} ms each) | design values kept "
+          f"{d['design_value_kept']} evaluated {d['design_value_asked']} mismatches {d['design_value_mismatches']} "
+          f"({ms(d['design_value_ns'], d['design_value_asked'])} ms each) | category multipliers reused {d['upkeep_once_kept']} computed "
+          f"{d['upkeep_once_computed']} mismatches {d['upkeep_once_mismatches']}", flush=True)
 
 
 def post_key(pid, vk):
@@ -163,7 +170,8 @@ def load(a):
     print(f"selected the player's largest fleet {fleets[0]}: {r}")
     time.sleep(5)
     st = benchlib.PerfStats(pid).read()
-    print({k: st[k] for k in ("ui_power_cache", "tooltip_cache", "fleet_upgrade_cache", "cursor_path_cache", "fleet_view_hooked")})
+    print({k: st[k] for k in ("ui_power_cache", "tooltip_cache", "fleet_upgrade_cache", "cursor_path_cache", "latest_design_cache",
+                              "design_upkeep_once", "fleet_view_hooked")})
     if a.galaxy:
         post_key(pid, 0x4D)  # M: the galaxy map
         print("posted M (galaxy map)")

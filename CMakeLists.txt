@@ -31,6 +31,7 @@ add_library(stellaris_perf SHARED
     perf/src/perf_ui.cpp
     perf/src/perf_tooltip.cpp
     perf/src/perf_gui.cpp
+    perf/src/perf_design.cpp
     perf/src/perf_input.cpp
     perf/src/perf_phase.cpp
 )
@@ -54,7 +55,17 @@ add_executable(tooltip_test
 target_include_directories(tooltip_test PRIVATE perf/include sdk)
 target_link_libraries(tooltip_test PRIVATE minhook)
 
-foreach(target stellaris_perf stellaris_bench tooltip_test)
+# design_test.exe: perf_design's hooks, its per-evaluation multipliers and its GUI cache against a stand-in for the
+# engine's design ranking (no game needed)
+add_executable(design_test
+    tests/design_test.cpp
+    perf/src/perf_design.cpp
+    perf/src/perf_input.cpp
+)
+target_include_directories(design_test PRIVATE perf/include sdk)
+target_link_libraries(design_test PRIVATE minhook)
+
+foreach(target stellaris_perf stellaris_bench tooltip_test design_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE /utf-8)

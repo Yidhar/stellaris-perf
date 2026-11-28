@@ -90,8 +90,8 @@ are off pass straight through to the engine.
   every fleet) and a fleet's tooltip get the power they show from the same engine function, again asking for every
   ship's hull, armor, shields, evasion and damage from scratch. The fleet manager's cache answers them too, under the
   same limits (one second of real time, never across a game day, the fleet's ship array and ship count in the key),
-  wherever the calling thread is inside one of the per-frame GUI updates. The simulation never is: a tick suspends
-  that context and the worker threads have none. Display only.
+  wherever the calling thread is inside one of the per-frame GUI updates. The simulation never is: a tick and the
+  session's queued commands suspend that context, and the worker threads have none. Display only.
 - **Fleet window: the upgrade button's check** (`fleet_upgrade_cache`, default `1`). Every frame the fleet window asks
   each selected fleet's upgrade button whether it is valid, and the button works out the fleet's upgrade cost for it:
   every ship, component by component (resource tables), against the treasury and the income, with the localized cost
@@ -113,6 +113,30 @@ are off pass straight through to the engine.
   hovered system's tooltip 0.2 ms, then built about once in forty updates while the mouse rests. The verify modes found
   no difference in a paused game and two stale tooltips in 122 game days at speed 3
   ([`bench/RESULTS.md`](bench/RESULTS.md)).
+- **Which design is a ship's latest** (`design_upkeep_once`, `latest_design_cache`, both default `1`). The engine has
+  no version number to compare designs by. Whenever something needs "the latest design" for a ship, it goes through all
+  of the country's designs and works out, for each one of that ship size, the design's upkeep of the size's
+  `evaluation_resource` (`common/ship_sizes`; energy unless scripted): the highest upkeep is the latest, and a design
+  named like the ship's own counts ten times. The fleet window's upgrade button (every frame) and the outliner's fleet
+  rows ask that for every design in the fleet, the upgrade cost asks it for every ship, the AI asks it for its fleets
+  and for every planet it considers a station for. A design's upkeep of a resource takes the hull's and every distinct
+  component's upkeep table, and for each table that has the resource it applies the upkeep multipliers of the table's
+  economic category and its parents: with the game's categories twelve linear searches through the country's whole
+  modifier, plus the triggers of the triggered modifiers that have a value. So every component with energy upkeep costs
+  time each time a design is ranked, more with every modifier, component and design that mods add; taking the energy
+  out of the components' upkeep makes that cost disappear, and changes the upkeep and the ranking with it. The plugin
+  leaves the tables alone:
+  - `design_upkeep_once`: within one design's evaluation those multipliers depend on the category only, so they are
+    computed for the first table of a category and reused for the others (for a ship: once for the hull, once for all
+    components). Every table's own arithmetic stays the engine's, and so does the result, for every caller on every
+    thread. `2` computes them every time and counts differences.
+  - `latest_design_cache`: inside the per-frame GUI updates the answers are kept: the latest design for the same
+    country, ship size, owner kind, name and flags, and a design's upkeep for the same owner, design stage, modifier
+    and resource. For at most a second, never across a game day, and until 100 ms after a key or mouse button was
+    pressed or released (until then the GUI keeps what it showed, then it asks once). `2` lets the engine answer every
+    time and counts how often the kept answer differed. Display only: a command never gets these answers, because
+    the plugin takes the GUI context away while the session runs its queued commands (the engine runs them from
+    inside the GUI update when several ticks fit into one frame).
 - **Tooltips kept instead of rebuilt every frame** (`tooltip_cache`, default `1`; `tooltip_cache_ms`, default 250).
   Every frame the tooltip manager resets its tooltip and asks for the content again, first the hovered GUI object's
   tooltip handler, then the idler (the map and what lies on it), only to compare the answer with the text already on
@@ -392,6 +416,8 @@ clones.
 | `ui_power_cache` | `1` | cache the fleet military power the rest of the in-game GUI asks for (fleet window, outliner rows, tooltips) |
 | `fleet_upgrade_cache` | `1` | fleet window: keep the upgrade button's affordability check for up to 1 s: `0` off, `1` on, `2` verify |
 | `cursor_path_cache` | `1` | galaxy view: keep the cursor's and hover indicator's path check for up to 0.5 s: `0` off, `1` on, `2` verify |
+| `design_upkeep_once` | `1` | a ship design's upkeep (it decides which design is the latest): a component category's multipliers once per design instead of once per component (same result): `0` off, `1` on, `2` verify |
+| `latest_design_cache` | `1` | the GUI's "which design is this ship's latest" kept for up to 1 s: `0` off, `1` on, `2` verify |
 | `tooltip_cache` | `1` | keep a tooltip's content while nothing that could change it happened: `0` off, `1` on, `2` verify |
 | `tooltip_cache_ms` | `250` | the longest a tooltip is kept, in ms of real time |
 | `flag_simd` | `1` | `0` engine scan, `1` SSE2 scan, `2` verify |
