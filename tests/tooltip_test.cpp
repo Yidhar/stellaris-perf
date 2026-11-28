@@ -67,9 +67,10 @@ struct Handler {
     virtual bool GetToolTip(void* object, void* tip) = 0;  // slot 0
 };
 struct GuiObject {
-    V16(p) V16(q) V16(r) V16(s) V4(t) virtual void u() {}  // 69 slots ahead of the getter
+    V16(p) V16(q) V16(r) V16(s) V4(t) virtual void u() {} virtual void v() {}  // 70 slots ahead of the getter
     virtual void* GetToolTipHandler() = 0;
 };
+static_assert(sdk::vt::CGuiObject_GetToolTipHandler == 70 && sdk::vt::CGameIdler_BuildToolTip == 32, "the stand-in vtables are not the SDK's slots");
 struct Idler {
     V16(p) V16(q)  // 32 slots ahead
     virtual bool BuildToolTip(void* object, void* tip) = 0;
