@@ -5,7 +5,7 @@
   "version": "0.7.0",
   "description": "Faster game start, fleet updates, fleet windows, tooltips and flag checks, optional per-day caches. Multiplayer: every player needs the plugin with the same settings.",
   "dll": "stellaris_perf.dll",
-  "game": { "exe_timestamps": ["0x6AF6BDEC"] },
+  "game": { "exe_timestamps": ["0x6B07CC2B"] },
   "load": { "wait": "window", "delay_ms": 1500 },
   "config": [
     { "file": "stellaris_perf.ini", "default": "defaults/stellaris_perf.ini", "title": "Performance", "substitute": false }

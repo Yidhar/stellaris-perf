@@ -7,27 +7,27 @@
 #include <cstdint>
 
 namespace sdk {
-inline constexpr uint32_t kExeTimestamp = 0x6AF6BDEC;  // PE TimeDateStamp this SDK was dumped from
-inline constexpr uintptr_t kRvaEngineAlloc = 0x21DA170;
+inline constexpr uint32_t kExeTimestamp = 0x6B07CC2B;  // PE TimeDateStamp this SDK was dumped from
+inline constexpr uintptr_t kRvaEngineAlloc = 0x21E2A60;
 
 namespace glob {
-    inline constexpr uintptr_t CModifier_Definitions = 0x2A29CF0;  // CModifier::_Definitions  score=anchor live=anchor
-    inline constexpr uintptr_t CRandom_Forbidden = 0x2A29660;  // CRandom_Forbidden  score=anchor live=anchor
-    inline constexpr uintptr_t CReader_GlobalVariables = 0x2AC3398;  // CReader::_GlobalVariables  score=anchor live=anchor
-    inline constexpr uintptr_t CScriptedRule_TokenByIndex = 0x2A47F70;  // CScriptedRule_TokenByIndex  score=anchor live=anchor
-    inline constexpr uintptr_t CStaticLexer_Instance = 0x3830150;  // CStaticLexer_Instance  score=anchor live=anchor
-    inline constexpr uintptr_t TPdxNullObject_CStaticModifier_pInstance = 0x3340860;  // TPdxNullObject<CStaticModifier>::_pInstance  score=anchor live=anchor
-    inline constexpr uintptr_t TPdxNullObject_CTrait_pInstance = 0x333EC90;  // TPdxNullObject<CTrait>::_pInstance  score=anchor live=anchor
-    inline constexpr uintptr_t UpdateShipParallel_GrainClamp = 0x2EE32A;  // UpdateShipParallel_GrainClamp  score=anchor live=anchor
-    inline constexpr uintptr_t UseSavedRandom = 0x3341098;  // UseSavedRandom  score=anchor live=anchor
-    inline constexpr uintptr_t g_CurrentGameState = 0x3340908;  // g_CurrentGameState  score=0.756 live=not-checked
-    inline constexpr uintptr_t g_CurrentIdler = 0x3341138;  // g_CurrentIdler  score=anchor live=anchor
-    inline constexpr uintptr_t g_CurrentInGameIdler = 0x3341140;  // g_CurrentInGameIdler  score=0.791 live=not-checked
-    inline constexpr uintptr_t g_bFrameSmoothing = 0x2A1C840;  // g_bFrameSmoothing  score=anchor live=anchor
+    inline constexpr uintptr_t CModifier_Definitions = 0x2A35D20;  // CModifier::_Definitions  score=anchor live=anchor
+    inline constexpr uintptr_t CRandom_Forbidden = 0x2A35688;  // CRandom_Forbidden  score=anchor live=anchor
+    inline constexpr uintptr_t CReader_GlobalVariables = 0x2ACF518;  // CReader::_GlobalVariables  score=anchor live=anchor
+    inline constexpr uintptr_t CScriptedRule_TokenByIndex = 0x2A53FA0;  // CScriptedRule_TokenByIndex  score=anchor live=anchor
+    inline constexpr uintptr_t CStaticLexer_Instance = 0x383C670;  // CStaticLexer_Instance  score=anchor live=anchor
+    inline constexpr uintptr_t TPdxNullObject_CStaticModifier_pInstance = 0x334C8E8;  // TPdxNullObject<CStaticModifier>::_pInstance  score=anchor live=anchor
+    inline constexpr uintptr_t TPdxNullObject_CTrait_pInstance = 0x334AD10;  // TPdxNullObject<CTrait>::_pInstance  score=anchor live=anchor
+    inline constexpr uintptr_t UpdateShipParallel_GrainClamp = 0x2EE9BA;  // UpdateShipParallel_GrainClamp  score=anchor live=anchor
+    inline constexpr uintptr_t UseSavedRandom = 0x334D128;  // UseSavedRandom  score=anchor live=anchor
+    inline constexpr uintptr_t g_CurrentGameState = 0x334C990;  // g_CurrentGameState  score=0.747 live=not-checked
+    inline constexpr uintptr_t g_CurrentIdler = 0x334D1C8;  // g_CurrentIdler  score=anchor live=anchor
+    inline constexpr uintptr_t g_CurrentInGameIdler = 0x334D1D0;  // g_CurrentInGameIdler  score=0.81 live=not-checked
+    inline constexpr uintptr_t g_bFrameSmoothing = 0x2A28840;  // g_bFrameSmoothing  score=anchor live=anchor
 }  // namespace glob
 
 namespace db {
-    inline constexpr uintptr_t CFleet = 0x333E920;
+    inline constexpr uintptr_t CFleet = 0x334A9A0;
 }  // namespace db
 
 namespace rt {
@@ -159,119 +159,119 @@ namespace vt {
 }  // namespace vt
 
 namespace fn {
-    inline constexpr uintptr_t Application_Update = 0x1BFFE20;
-    inline constexpr uintptr_t CColony_CalculateModifier = 0xECB200;
-    inline constexpr uintptr_t CColony_InvalidateModifier = 0xECA8F0;
-    inline constexpr uintptr_t CColony_MicroUpdateCachedValues = 0xEF5D90;
-    inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEE2290;
-    inline constexpr uintptr_t CCountry_CalcOurOpinionOfOther = 0x7D2D30;
-    inline constexpr uintptr_t CCountry_GetLatestShipDesign = 0x7DC750;
-    inline constexpr uintptr_t CDeferredResolver_Register = 0x1D6CA30;
-    inline constexpr uintptr_t CDeferredResolver_Unregister = 0x1D6CD00;
-    inline constexpr uintptr_t CEconomicUnitBase_ApplyGlobalMultModifiers_Upkeep = 0x461E90;
-    inline constexpr uintptr_t CEconomicUnitBase_ApplyPerResourceMultModifiers_Upkeep = 0x462530;
-    inline constexpr uintptr_t CEffectDatabase_RemoveInstance = 0x43B690;
-    inline constexpr uintptr_t CEventScope_Copy = 0x42B800;
-    inline constexpr uintptr_t CEventTarget_GetScope = 0x66C6D0;
-    inline constexpr uintptr_t CFile_WriteCStr = 0x1CFD1A0;
-    inline constexpr uintptr_t CFleetManagerTemplateGridController_Update = 0x15F85D0;
-    inline constexpr uintptr_t CFleetManagerView_Update = 0x125B660;
-    inline constexpr uintptr_t CFleetMovementManager_CalcCanMoveTo = 0xF53010;
-    inline constexpr uintptr_t CFleetViewEntry_OnUpdate = 0x1396DA0;
-    inline constexpr uintptr_t CFleet_CalcMilitaryPower = 0xD947D0;
-    inline constexpr uintptr_t CGameIdler_DrawStep = 0x3CF590;
-    inline constexpr uintptr_t CGameIdler_Idle = 0x3CE320;
-    inline constexpr uintptr_t CGameState_DailyUpdate = 0x2F8660;
-    inline constexpr uintptr_t CGameState_HandleTurnTick = 0x2ECF40;
-    inline constexpr uintptr_t CGameState_MicroUpdate = 0x2EE400;
-    inline constexpr uintptr_t CGameState_MonthlyUpdate = 0x2FCFC0;
-    inline constexpr uintptr_t CGameState_ProcessAI = 0x300080;
-    inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FE900;
-    inline constexpr uintptr_t CHasFlagTrigger_ActualEvaluate = 0x1B017C0;
-    inline constexpr uintptr_t CInGameIdler_SaveGame = 0xA3D6F0;
-    inline constexpr uintptr_t CInGameIdler_Select = 0xA2CF90;
-    inline constexpr uintptr_t CInGameIdler_SetGameSpeed = 0xA3E100;
-    inline constexpr uintptr_t CInGameIdler_SetPaused = 0xA3E7F0;
-    inline constexpr uintptr_t CInGameIdler_Update = 0xA321E0;
-    inline constexpr uintptr_t CMeanTimeToHappen_GetRawFactor = 0x3D7640;
-    inline constexpr uintptr_t CMemoryFile_GetSize = 0x1CFD120;
-    inline constexpr uintptr_t CMemoryFile_WriteData = 0x1CFD200;
-    inline constexpr uintptr_t CMetaScriptTemplate_GetArgumentValue = 0xC08750;
-    inline constexpr uintptr_t CMetaScriptTemplate_ProcessSourceForArguments = 0xC08510;
-    inline constexpr uintptr_t CModifierNodeBase_Clear = 0x3AEAE0;
-    inline constexpr uintptr_t CModifierNodeBase_InvalidateChildren = 0x2D18C0;
-    inline constexpr uintptr_t CModifierNodeBase_Update = 0x2D1270;
-    inline constexpr uintptr_t CModifierNodeManager_AddInvalid = 0x2D2B50;
-    inline constexpr uintptr_t CModifierNodeManager_Update = 0x33BE00;
-    inline constexpr uintptr_t CModifier_ClearEntries = 0x4023A0;
-    inline constexpr uintptr_t CModifier_TryAddDynamicModifier = 0x4029F0;
-    inline constexpr uintptr_t CPdxArray_CString_SetSize = 0x41DA90;
-    inline constexpr uintptr_t CPdxIntegerFlags_UpdateFlags = 0x1C2FD70;
-    inline constexpr uintptr_t CPdxModifier_TryReadMember = 0x2D3520;
-    inline constexpr uintptr_t CPdxParallelForDescriptor_Ctor = 0x1D03350;
-    inline constexpr uintptr_t CPlanet_CalculateModifier = 0xF243E0;
-    inline constexpr uintptr_t CPopFaction_UpdateSupportAndApproval = 0x75DA50;
-    inline constexpr uintptr_t CRT_operator_delete = 0x1D1C5D0;
-    inline constexpr uintptr_t CRT_snprintf = 0x1D15A60;
-    inline constexpr uintptr_t CRT_sprintf = 0xE50500;
-    inline constexpr uintptr_t CRT_stdio_common_vsprintf = 0x21ED494;
-    inline constexpr uintptr_t CRT_stdio_printf_options = 0x173720;
-    inline constexpr uintptr_t CRandomLog_Get = 0x1CFB4B0;
-    inline constexpr uintptr_t CReader_FindVariable = 0x1D64750;
-    inline constexpr uintptr_t CReader_ReadVariable = 0x1D63A70;
-    inline constexpr uintptr_t CSaveGameTaskManager_Update = 0xB7F080;
-    inline constexpr uintptr_t CScriptedRule_Evaluate = 0x626B20;
-    inline constexpr uintptr_t CSession_Update = 0x1C0BE20;
-    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource = 0x845AE0;
-    inline constexpr uintptr_t CStaticLexer_Get = 0x1D6A430;
-    inline constexpr uintptr_t CStaticLexer_RebuildLookup = 0x1D6A4A0;
-    inline constexpr uintptr_t CStaticLexer_RebuildTable = 0x1D6A4A0;
-    inline constexpr uintptr_t CStaticLexer_Table = 0x1D6A430;
-    inline constexpr uintptr_t CStaticModifierDatabase_Find = 0x407460;
-    inline constexpr uintptr_t CString_Append = 0x1CE2220;
-    inline constexpr uintptr_t CString_Assign = 0x173DD0;
-    inline constexpr uintptr_t CString_Replace = 0x1CE23E0;
-    inline constexpr uintptr_t CString_ReplaceAll = 0x1CE1680;
-    inline constexpr uintptr_t CTraitDatabase_FindByName = 0x5564F0;
-    inline constexpr uintptr_t CWriter_WriteCString = 0x1D62300;
-    inline constexpr uintptr_t CWriter_WriteIndent = 0x1D61010;
-    inline constexpr uintptr_t CWriter_WriteString = 0x1D60AF0;
-    inline constexpr uintptr_t CWriter_WriteTokenText = 0x182C10;
-    inline constexpr uintptr_t GetDynamicFlag = 0xB00780;
-    inline constexpr uintptr_t Gui_Update = 0x1DBECC0;
-    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate = 0xF66B60;
-    inline constexpr uintptr_t NFleetUtil_CanAffordUpgrade = 0xF92820;
-    inline constexpr uintptr_t NPlanetJobs_UpdatePopJobs = 0xC2F8A0;
-    inline constexpr uintptr_t UpdateAIParallel = 0xC91D10;
+    inline constexpr uintptr_t Application_Update = 0x1C07520;
+    inline constexpr uintptr_t CColony_CalculateModifier = 0xECCC60;
+    inline constexpr uintptr_t CColony_InvalidateModifier = 0xECC350;
+    inline constexpr uintptr_t CColony_MicroUpdateCachedValues = 0xEF78F0;
+    inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEE3D00;
+    inline constexpr uintptr_t CCountry_CalcOurOpinionOfOther = 0x7D4400;
+    inline constexpr uintptr_t CCountry_GetLatestShipDesign = 0x7DDE20;
+    inline constexpr uintptr_t CDeferredResolver_Register = 0x1D74130;
+    inline constexpr uintptr_t CDeferredResolver_Unregister = 0x1D74400;
+    inline constexpr uintptr_t CEconomicUnitBase_ApplyGlobalMultModifiers_Upkeep = 0x462810;
+    inline constexpr uintptr_t CEconomicUnitBase_ApplyPerResourceMultModifiers_Upkeep = 0x462EB0;
+    inline constexpr uintptr_t CEffectDatabase_RemoveInstance = 0x43C010;
+    inline constexpr uintptr_t CEventScope_Copy = 0x42C180;
+    inline constexpr uintptr_t CEventTarget_GetScope = 0x66DB20;
+    inline constexpr uintptr_t CFile_WriteCStr = 0x1D048A0;
+    inline constexpr uintptr_t CFleetManagerTemplateGridController_Update = 0x15FB2A0;
+    inline constexpr uintptr_t CFleetManagerView_Update = 0x125DBD0;
+    inline constexpr uintptr_t CFleetMovementManager_CalcCanMoveTo = 0xF54B70;
+    inline constexpr uintptr_t CFleetViewEntry_OnUpdate = 0x1399A00;
+    inline constexpr uintptr_t CFleet_CalcMilitaryPower = 0xD96280;
+    inline constexpr uintptr_t CGameIdler_DrawStep = 0x3CFF10;
+    inline constexpr uintptr_t CGameIdler_Idle = 0x3CECA0;
+    inline constexpr uintptr_t CGameState_DailyUpdate = 0x2F8E00;
+    inline constexpr uintptr_t CGameState_HandleTurnTick = 0x2ED5D0;
+    inline constexpr uintptr_t CGameState_MicroUpdate = 0x2EEA90;
+    inline constexpr uintptr_t CGameState_MonthlyUpdate = 0x2FD760;
+    inline constexpr uintptr_t CGameState_ProcessAI = 0x300820;
+    inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FF0A0;
+    inline constexpr uintptr_t CHasFlagTrigger_ActualEvaluate = 0x1B08450;
+    inline constexpr uintptr_t CInGameIdler_SaveGame = 0xA3F030;
+    inline constexpr uintptr_t CInGameIdler_Select = 0xA2E8D0;
+    inline constexpr uintptr_t CInGameIdler_SetGameSpeed = 0xA3FA40;
+    inline constexpr uintptr_t CInGameIdler_SetPaused = 0xA40130;
+    inline constexpr uintptr_t CInGameIdler_Update = 0xA33B20;
+    inline constexpr uintptr_t CMeanTimeToHappen_GetRawFactor = 0x3D7FC0;
+    inline constexpr uintptr_t CMemoryFile_GetSize = 0x1D04820;
+    inline constexpr uintptr_t CMemoryFile_WriteData = 0x1D04900;
+    inline constexpr uintptr_t CMetaScriptTemplate_GetArgumentValue = 0xC0A090;
+    inline constexpr uintptr_t CMetaScriptTemplate_ProcessSourceForArguments = 0xC09E50;
+    inline constexpr uintptr_t CModifierNodeBase_Clear = 0x3AF460;
+    inline constexpr uintptr_t CModifierNodeBase_InvalidateChildren = 0x2D2070;
+    inline constexpr uintptr_t CModifierNodeBase_Update = 0x2D1A20;
+    inline constexpr uintptr_t CModifierNodeManager_AddInvalid = 0x2D3300;
+    inline constexpr uintptr_t CModifierNodeManager_Update = 0x33C5A0;
+    inline constexpr uintptr_t CModifier_ClearEntries = 0x402D20;
+    inline constexpr uintptr_t CModifier_TryAddDynamicModifier = 0x403370;
+    inline constexpr uintptr_t CPdxArray_CString_SetSize = 0x41E410;
+    inline constexpr uintptr_t CPdxIntegerFlags_UpdateFlags = 0x1C37470;
+    inline constexpr uintptr_t CPdxModifier_TryReadMember = 0x2D3CD0;
+    inline constexpr uintptr_t CPdxParallelForDescriptor_Ctor = 0x1D0AA50;
+    inline constexpr uintptr_t CPlanet_CalculateModifier = 0xF25F40;
+    inline constexpr uintptr_t CPopFaction_UpdateSupportAndApproval = 0x75EFF0;
+    inline constexpr uintptr_t CRT_operator_delete = 0x1D23CD0;
+    inline constexpr uintptr_t CRT_snprintf = 0x1D1D160;
+    inline constexpr uintptr_t CRT_sprintf = 0xE51FB0;
+    inline constexpr uintptr_t CRT_stdio_common_vsprintf = 0x21F5D84;
+    inline constexpr uintptr_t CRT_stdio_printf_options = 0x1739C0;
+    inline constexpr uintptr_t CRandomLog_Get = 0x1D02BB0;
+    inline constexpr uintptr_t CReader_FindVariable = 0x1D6BE50;
+    inline constexpr uintptr_t CReader_ReadVariable = 0x1D6B170;
+    inline constexpr uintptr_t CSaveGameTaskManager_Update = 0xB809C0;
+    inline constexpr uintptr_t CScriptedRule_Evaluate = 0x627F70;
+    inline constexpr uintptr_t CSession_Update = 0x1C13520;
+    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource = 0x847180;
+    inline constexpr uintptr_t CStaticLexer_Get = 0x1D71B30;
+    inline constexpr uintptr_t CStaticLexer_RebuildLookup = 0x1D71BA0;
+    inline constexpr uintptr_t CStaticLexer_RebuildTable = 0x1D71BA0;
+    inline constexpr uintptr_t CStaticLexer_Table = 0x1D71B30;
+    inline constexpr uintptr_t CStaticModifierDatabase_Find = 0x407DE0;
+    inline constexpr uintptr_t CString_Append = 0x1CE9920;
+    inline constexpr uintptr_t CString_Assign = 0x174070;
+    inline constexpr uintptr_t CString_Replace = 0x1CE9AE0;
+    inline constexpr uintptr_t CString_ReplaceAll = 0x1CE8D80;
+    inline constexpr uintptr_t CTraitDatabase_FindByName = 0x557600;
+    inline constexpr uintptr_t CWriter_WriteCString = 0x1D69A00;
+    inline constexpr uintptr_t CWriter_WriteIndent = 0x1D68710;
+    inline constexpr uintptr_t CWriter_WriteString = 0x1D681F0;
+    inline constexpr uintptr_t CWriter_WriteTokenText = 0x182EB0;
+    inline constexpr uintptr_t GetDynamicFlag = 0xB020C0;
+    inline constexpr uintptr_t Gui_Update = 0x1DC63C0;
+    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate = 0xF686C0;
+    inline constexpr uintptr_t NFleetUtil_CanAffordUpgrade = 0xF94380;
+    inline constexpr uintptr_t NPlanetJobs_UpdatePopJobs = 0xC311E0;
+    inline constexpr uintptr_t UpdateAIParallel = 0xC93650;
 }  // namespace fn
 
 namespace site {
-    inline constexpr uintptr_t CColony_AddSizeToPopGroup_NodeUpdate = 0xECEAE4;
-    inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_0 = 0xECEBC6;
-    inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_1 = 0xECEBCF;
-    inline constexpr uintptr_t CColony_OnAddPops_CachedValues = 0xECD632;
-    inline constexpr uintptr_t CColony_OnAddPops_NodeUpdate = 0xECD623;
-    inline constexpr uintptr_t CColony_OnRemovePops_CachedValues = 0xECD6B4;
-    inline constexpr uintptr_t CColony_OnRemovePops_NodeUpdate = 0xECD6A5;
-    inline constexpr uintptr_t CCountryRelayNetworkManager_UpdateRelayNetwork_InvalidateChildren = 0x825638;
-    inline constexpr uintptr_t CCountry_InvalidateModifier_InvalidateChildren = 0x2D9757;
-    inline constexpr uintptr_t CCountry_InvalidateRelayNetworkModifier_InvalidateChildren = 0x5D53E6;
-    inline constexpr uintptr_t CFleetActionUpgradeButton_IsValid_CanAffordUpgrade = 0x16CC911;
-    inline constexpr uintptr_t CGalacticObjectMapIcon_UpdateHoverIndicator_CalcCanMoveTo = 0x178D193;
-    inline constexpr uintptr_t CInGameIdler_UpdateCursor_CalcCanMoveTo = 0xA31203;
-    inline constexpr uintptr_t CLogger_FormatLine_NewlineReplace = 0x1CF3298;
-    inline constexpr uintptr_t CModifierNodeBase_Invalidate_AddInvalid = 0x2D2C1E;
-    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_GlobalMult = 0x846011;
-    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_PerResourceMult = 0x84603B;
-    inline constexpr uintptr_t CTooltipManager_Update_BuildToolTip = 0x11435A6;
-    inline constexpr uintptr_t CTooltipManager_Update_GetHandler = 0x1143536;
-    inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_0 = 0xF66B1E;
-    inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_1 = 0xF66B46;
-    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_0 = 0xF66D49;
-    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_1 = 0xF66D6E;
-    inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_0 = 0xC4033B;
-    inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_1 = 0xC40344;
-    inline constexpr uintptr_t NPlanetJobs_UpdatePopJobs_ColonyNodeUpdate = 0xC2F94D;
+    inline constexpr uintptr_t CColony_AddSizeToPopGroup_NodeUpdate = 0xED0544;
+    inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_0 = 0xED0626;
+    inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_1 = 0xED062F;
+    inline constexpr uintptr_t CColony_OnAddPops_CachedValues = 0xECF092;
+    inline constexpr uintptr_t CColony_OnAddPops_NodeUpdate = 0xECF083;
+    inline constexpr uintptr_t CColony_OnRemovePops_CachedValues = 0xECF114;
+    inline constexpr uintptr_t CColony_OnRemovePops_NodeUpdate = 0xECF105;
+    inline constexpr uintptr_t CCountryRelayNetworkManager_UpdateRelayNetwork_InvalidateChildren = 0x826D28;
+    inline constexpr uintptr_t CCountry_InvalidateModifier_InvalidateChildren = 0x2D9F07;
+    inline constexpr uintptr_t CCountry_InvalidateRelayNetworkModifier_InvalidateChildren = 0x5D65A6;
+    inline constexpr uintptr_t CFleetActionUpgradeButton_IsValid_CanAffordUpgrade = 0x16CF5E1;
+    inline constexpr uintptr_t CGalacticObjectMapIcon_UpdateHoverIndicator_CalcCanMoveTo = 0x178FE63;
+    inline constexpr uintptr_t CInGameIdler_UpdateCursor_CalcCanMoveTo = 0xA32B43;
+    inline constexpr uintptr_t CLogger_FormatLine_NewlineReplace = 0x1CFA998;
+    inline constexpr uintptr_t CModifierNodeBase_Invalidate_AddInvalid = 0x2D33CE;
+    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_GlobalMult = 0x8476B1;
+    inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_PerResourceMult = 0x8476DB;
+    inline constexpr uintptr_t CTooltipManager_Update_BuildToolTip = 0x1145156;
+    inline constexpr uintptr_t CTooltipManager_Update_GetHandler = 0x11450E6;
+    inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_0 = 0xF6867E;
+    inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_1 = 0xF686A6;
+    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_0 = 0xF688A9;
+    inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_1 = 0xF688CE;
+    inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_0 = 0xC41C7B;
+    inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_1 = 0xC41C84;
+    inline constexpr uintptr_t NPlanetJobs_UpdatePopJobs_ColonyNodeUpdate = 0xC3128D;
 }  // namespace site
 
 namespace ent {
