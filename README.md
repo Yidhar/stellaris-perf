@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A performance plugin for **Stellaris 4.6.1** (Windows x64, the `-dx11` build): a small DLL that is loaded into
+A performance plugin for **Stellaris 4.6.2** (Windows x64, the `-dx11` build): a small DLL that is loaded into
 `stellaris.exe` and replaces a few slow engine code paths with equivalent, cheaper ones. It needs no mod and does not
 touch save files. It is a plugin of the **Stellaris launcher** (plugin spec v2): the launcher installs it, shows its
 settings file for editing, checks that it was made for the installed game build, and loads it when it starts the game.
