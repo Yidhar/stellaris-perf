@@ -111,7 +111,10 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.profile = GetPrivateProfileIntW(L"perf", L"profile", 0, p) != 0;
     s.rule_profile = GetPrivateProfileIntW(L"perf", L"rule_profile", 0, p) != 0;
     s.modifier_flush = GetPrivateProfileIntW(L"perf", L"modifier_flush", 0, p);
-    s.fleet_parallel_grain1 = GetPrivateProfileIntW(L"perf", L"fleet_parallel_grain1", 1, p) != 0;
+    // fleet_parallel_grain1 is this setting's old name (0 or 1)
+    s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"ship_parallel_chunk", -1, p);
+    if (s.ship_parallel_chunk < 0) s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"fleet_parallel_grain1", 1, p) != 0 ? 16 : 0;
+    s.fleet_daily_dead_code = GetPrivateProfileIntW(L"perf", L"fleet_daily_dead_code", 1, p) != 0;
     s.scope_profile = GetPrivateProfileIntW(L"perf", L"scope_profile", 0, p) != 0;
     s.modifier_flush_max = GetPrivateProfileIntW(L"perf", L"modifier_flush_max", 32, p);
     s.alloc_cache = GetPrivateProfileIntW(L"perf", L"alloc_cache", 1, p) != 0;
@@ -127,6 +130,9 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.ai_parallel_lpt = GetPrivateProfileIntW(L"perf", L"ai_parallel_lpt", 0, p) != 0;
     s.ai_weight_cache = GetPrivateProfileIntW(L"perf", L"ai_weight_cache", 1, p) != 0;
     s.ai_nested_inline = GetPrivateProfileIntW(L"perf", L"ai_nested_inline", 0, p) != 0;
+    s.trigger_eval = GetPrivateProfileIntW(L"perf", L"trigger_eval", 1, p);
+    s.ship_combat_only = GetPrivateProfileIntW(L"perf", L"ship_combat_only", 0, p);
+    s.ship_combat_only_max = GetPrivateProfileIntW(L"perf", L"ship_combat_only_max", 16, p);
     s.save_fast_format = GetPrivateProfileIntW(L"perf", L"save_fast_format", 1, p) != 0;
     s.save_fast_writer = GetPrivateProfileIntW(L"perf", L"save_fast_writer", 1, p) != 0;
     s.tick_render_fps = GetPrivateProfileIntW(L"perf", L"tick_render_fps", 10, p);

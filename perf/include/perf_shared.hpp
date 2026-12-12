@@ -23,7 +23,7 @@ struct SharedStats {
     int32_t fleet_manager_reinforce_ms;
     int32_t flag_simd;
     int32_t flag_expiry_skip;
-    int32_t fleet_parallel_grain1;  // 1 while the chunk clamp is patched
+    int32_t fleet_parallel_grain1;  // ship_parallel_chunk in effect (ships per chunk), 0 = the engine's
     // counters, monotonic
     uint64_t fleet_manager_updates;  // CFleetManagerView::Update calls (one per frame while visible)
     uint64_t reinforce_skipped;

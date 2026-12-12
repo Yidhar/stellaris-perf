@@ -11,11 +11,18 @@ inline constexpr uint32_t kExeTimestamp = 0x6B12A621;  // PE TimeDateStamp this 
 inline constexpr uintptr_t kRvaEngineAlloc = 0x21ECDA0;
 
 namespace glob {
+    inline constexpr uintptr_t CFleet_DailyUpdateSerial_LeaderBranch = 0xD7F351;  // CFleet_DailyUpdateSerial_LeaderBranch  score=anchor live=anchor
+    inline constexpr uintptr_t CGameState_ShipArray = 0x2A357F8;  // CGameState_ShipArray  score=anchor live=anchor
     inline constexpr uintptr_t CModifier_Definitions = 0x2A42D50;  // CModifier::_Definitions  score=anchor live=anchor
     inline constexpr uintptr_t CRandom_Forbidden = 0x2A42688;  // CRandom_Forbidden  score=anchor live=anchor
+    inline constexpr uintptr_t CRandom_HistoryEnabled = 0x339B062;  // CRandom_HistoryEnabled  score=anchor live=anchor
+    inline constexpr uintptr_t CRandom_LogEnabled = 0x339B063;  // CRandom_LogEnabled  score=anchor live=anchor
+    inline constexpr uintptr_t CRandom_counter = 0x33660D8;  // CRandom_counter  score=anchor live=anchor
     inline constexpr uintptr_t CReader_GlobalVariables = 0x2ADC618;  // CReader::_GlobalVariables  score=anchor live=anchor
     inline constexpr uintptr_t CScriptedRule_TokenByIndex = 0x2A61080;  // CScriptedRule_TokenByIndex  score=anchor live=anchor
     inline constexpr uintptr_t CStaticLexer_Instance = 0x384A9C0;  // CStaticLexer_Instance  score=anchor live=anchor
+    inline constexpr uintptr_t CSystem_RandomCount = 0x339AF80;  // CSystem_RandomCount  score=anchor live=anchor
+    inline constexpr uintptr_t CombatParticipantsPerFleet = 0x3747140;  // CombatParticipantsPerFleet  score=anchor live=anchor
     inline constexpr uintptr_t TPdxNullObject_CStaticModifier_pInstance = 0x3359AF0;  // TPdxNullObject<CStaticModifier>::_pInstance  score=anchor live=anchor
     inline constexpr uintptr_t TPdxNullObject_CTrait_pInstance = 0x3357F20;  // TPdxNullObject<CTrait>::_pInstance  score=anchor live=anchor
     inline constexpr uintptr_t UpdateShipParallel_GrainClamp = 0x2EF67A;  // UpdateShipParallel_GrainClamp  score=anchor live=anchor
@@ -23,7 +30,9 @@ namespace glob {
     inline constexpr uintptr_t g_CurrentGameState = 0x3359B98;  // g_CurrentGameState  score=0.765 live=not-checked
     inline constexpr uintptr_t g_CurrentIdler = 0x335A3D0;  // g_CurrentIdler  score=anchor live=anchor
     inline constexpr uintptr_t g_CurrentInGameIdler = 0x335A3D8;  // g_CurrentInGameIdler  score=0.81 live=not-checked
+    inline constexpr uintptr_t g_ScriptProfiler = 0x339B42B;  // g_ScriptProfiler  score=anchor live=anchor
     inline constexpr uintptr_t g_bFrameSmoothing = 0x2A35840;  // g_bFrameSmoothing  score=anchor live=anchor
+    inline constexpr uintptr_t g_nTicksPerTurn = 0x2A35844;  // g_nTicksPerTurn  score=anchor live=anchor
 }  // namespace glob
 
 namespace db {
@@ -96,16 +105,23 @@ namespace rt {
     inline constexpr std::ptrdiff_t CPdxIntegerFlags_count = 0x1C;
     inline constexpr std::ptrdiff_t CPdxIntegerFlags_days = 0x40;
     inline constexpr std::ptrdiff_t CPdxIntegerFlags_ids = 0x10;
+    inline constexpr std::ptrdiff_t CPdxParallelForDescriptor_chunk = 0x18;
     inline constexpr std::ptrdiff_t CPdxParallelForDescriptor_tasks = 0x14;
     inline constexpr std::ptrdiff_t CPopFaction_approval = 0x58;
     inline constexpr std::ptrdiff_t CPopFaction_support = 0x48;
     inline constexpr std::ptrdiff_t CRandomLog_config = 0x38;
     inline constexpr std::ptrdiff_t CScriptedRule_index = 0x0;
+    inline constexpr std::ptrdiff_t CScriptedTrigger_expected = 0xE0;
+    inline constexpr std::ptrdiff_t CScriptedTrigger_inner = 0xD0;
+    inline constexpr std::ptrdiff_t CScriptedTrigger_mode = 0xE8;
     inline constexpr std::ptrdiff_t CScriptedVariable_size = 0x158;
     inline constexpr std::ptrdiff_t CScriptedVariable_token = 0x30;
     inline constexpr std::ptrdiff_t CShipGrowthStageEconomicUnit_country = 0x0;
     inline constexpr std::ptrdiff_t CShipGrowthStageEconomicUnit_modifier = 0x10;
     inline constexpr std::ptrdiff_t CShipGrowthStageEconomicUnit_stage = 0x8;
+    inline constexpr std::ptrdiff_t CShipUpdateParallelFunc_map = 0x10;
+    inline constexpr std::ptrdiff_t CShipUpdateParallelFunc_rand = 0x8;
+    inline constexpr std::ptrdiff_t CShipUpdateParallelFunc_ships = 0x0;
     inline constexpr std::ptrdiff_t CStaticLexer_built = 0x7C;
     inline constexpr std::ptrdiff_t CStaticLexer_dynamic = 0x50;
     inline constexpr std::ptrdiff_t CStaticLexer_entries = 0x70;
@@ -127,6 +143,9 @@ namespace rt {
     inline constexpr std::ptrdiff_t CTraitGroupSlot_traits = 0x38;
     inline constexpr std::ptrdiff_t CTraitGroupSlot_used = 0x4;
     inline constexpr std::ptrdiff_t CTrait_key = 0x20;
+    inline constexpr std::ptrdiff_t CTrigger_children = 0x78;
+    inline constexpr std::ptrdiff_t CTrigger_map = 0x30;
+    inline constexpr std::ptrdiff_t CTrigger_owns_map = 0x8;
     inline constexpr std::ptrdiff_t CWriter_binary = 0x18;
     inline constexpr std::ptrdiff_t CWriter_depth = 0x8;
     inline constexpr std::ptrdiff_t CWriter_file = 0x10;
@@ -148,6 +167,7 @@ namespace rt {
 
 namespace vt {
     inline constexpr int CCountryAI_Update = 8;
+    inline constexpr int CEventScope_IsValid = 7;
     inline constexpr int CFile_GetSize = 16;
     inline constexpr int CFile_WriteCStr = 6;
     inline constexpr int CFile_WriteData = 9;
@@ -156,14 +176,21 @@ namespace vt {
     inline constexpr int CInput_GetMousePosition = 25;
     inline constexpr int CModifierNodeCalc_Call = 2;
     inline constexpr int CPdxModifierName_CalcHash = 5;
+    inline constexpr int CTrigger_ActualEvaluate = 3;
+    inline constexpr int CTrigger_AnyScope = 19;
+    inline constexpr int CTrigger_Evaluate = 2;
+    inline constexpr int CTrigger_GetSupportedScopes = 14;
+    inline constexpr int CTrigger_IsScopeOk = 23;
 }  // namespace vt
 
 namespace fn {
     inline constexpr uintptr_t Application_Update = 0x1C0FE90;
+    inline constexpr uintptr_t CAndTrigger_ActualEvaluate = 0x3DE720;
     inline constexpr uintptr_t CColony_CalculateModifier = 0xED3F00;
     inline constexpr uintptr_t CColony_InvalidateModifier = 0xED35F0;
     inline constexpr uintptr_t CColony_MicroUpdateCachedValues = 0xEFEBE0;
     inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEEB080;
+    inline constexpr uintptr_t CContextTrigger_Evaluate = 0x1AFF860;
     inline constexpr uintptr_t CCountry_CalcOurOpinionOfOther = 0x7D7010;
     inline constexpr uintptr_t CCountry_GetLatestShipDesign = 0x7E0A30;
     inline constexpr uintptr_t CDeferredResolver_Register = 0x1D7D0B0;
@@ -179,6 +206,7 @@ namespace fn {
     inline constexpr uintptr_t CFleetMovementManager_CalcCanMoveTo = 0xF5BD00;
     inline constexpr uintptr_t CFleetViewEntry_OnUpdate = 0x13A0AC0;
     inline constexpr uintptr_t CFleet_CalcMilitaryPower = 0xD9D8A0;
+    inline constexpr uintptr_t CFleet_DeadShipArray = 0xD85830;
     inline constexpr uintptr_t CGameIdler_DrawStep = 0x3D0E00;
     inline constexpr uintptr_t CGameIdler_Idle = 0x3CFB90;
     inline constexpr uintptr_t CGameState_DailyUpdate = 0x2F9AC0;
@@ -186,6 +214,7 @@ namespace fn {
     inline constexpr uintptr_t CGameState_MicroUpdate = 0x2EF750;
     inline constexpr uintptr_t CGameState_MonthlyUpdate = 0x2FE420;
     inline constexpr uintptr_t CGameState_ProcessAI = 0x3015A0;
+    inline constexpr uintptr_t CGameState_UpdateShipParallel = 0x2EF450;
     inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FFD60;
     inline constexpr uintptr_t CHasFlagTrigger_ActualEvaluate = 0x1B108C0;
     inline constexpr uintptr_t CInGameIdler_SaveGame = 0xA43E20;
@@ -205,6 +234,9 @@ namespace fn {
     inline constexpr uintptr_t CModifierNodeManager_Update = 0x33D380;
     inline constexpr uintptr_t CModifier_ClearEntries = 0x403A70;
     inline constexpr uintptr_t CModifier_TryAddDynamicModifier = 0x4040C0;
+    inline constexpr uintptr_t CNandTrigger_ActualEvaluate = 0x1AFCB70;
+    inline constexpr uintptr_t CNorTrigger_ActualEvaluate = 0x1AFC550;
+    inline constexpr uintptr_t COrTrigger_ActualEvaluate = 0x1AFBE50;
     inline constexpr uintptr_t CPdxArray_CString_SetSize = 0x41F290;
     inline constexpr uintptr_t CPdxIntegerFlags_UpdateFlags = 0x1C3FE00;
     inline constexpr uintptr_t CPdxModifier_TryReadMember = 0x2D4990;
@@ -217,12 +249,19 @@ namespace fn {
     inline constexpr uintptr_t CRT_stdio_common_vsprintf = 0x22000C4;
     inline constexpr uintptr_t CRT_stdio_printf_options = 0x173C40;
     inline constexpr uintptr_t CRandomLog_Get = 0x1D0B8E0;
+    inline constexpr uintptr_t CRandom_GetIntegersForMacro = 0x1C3E240;
     inline constexpr uintptr_t CReader_FindVariable = 0x1D74E20;
     inline constexpr uintptr_t CReader_ReadVariable = 0x1D74140;
     inline constexpr uintptr_t CSaveGameTaskManager_Update = 0xB85640;
     inline constexpr uintptr_t CScriptedRule_Evaluate = 0x6293F0;
+    inline constexpr uintptr_t CScriptedTrigger_ActualEvaluate = 0x1B02060;
     inline constexpr uintptr_t CSession_Update = 0x1C1BEB0;
     inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource = 0x84AD30;
+    inline constexpr uintptr_t CShipUpdateParallelFunc_Run = 0x352980;
+    inline constexpr uintptr_t CShipUpdateParallelFunc_RunRange = 0x352730;
+    inline constexpr uintptr_t CShipUpdateParallelFunc_operator = 0x2EEE00;
+    inline constexpr uintptr_t CShip_HasCombat = 0xDCF570;
+    inline constexpr uintptr_t CShip_MicroUpdateParallel = 0xDBC9A0;
     inline constexpr uintptr_t CStaticLexer_Get = 0x1D7AB00;
     inline constexpr uintptr_t CStaticLexer_RebuildLookup = 0x1D7AB70;
     inline constexpr uintptr_t CStaticLexer_RebuildTable = 0x1D7AB70;
@@ -233,6 +272,8 @@ namespace fn {
     inline constexpr uintptr_t CString_Replace = 0x1CF2850;
     inline constexpr uintptr_t CString_ReplaceAll = 0x1CF1AF0;
     inline constexpr uintptr_t CTraitDatabase_FindByName = 0x558B20;
+    inline constexpr uintptr_t CTrigger_Evaluate = 0x3DC8A0;
+    inline constexpr uintptr_t CTrigger_IsScopeOk = 0x3DCFE0;
     inline constexpr uintptr_t CWriter_WriteCString = 0x1D729D0;
     inline constexpr uintptr_t CWriter_WriteIndent = 0x1D716E0;
     inline constexpr uintptr_t CWriter_WriteString = 0x1D711C0;
@@ -253,6 +294,7 @@ namespace site {
     inline constexpr uintptr_t CColony_OnAddPops_NodeUpdate = 0xED63B3;
     inline constexpr uintptr_t CColony_OnRemovePops_CachedValues = 0xED6444;
     inline constexpr uintptr_t CColony_OnRemovePops_NodeUpdate = 0xED6435;
+    inline constexpr uintptr_t CContextTrigger_Evaluate_Base = 0x1AFF8DC;
     inline constexpr uintptr_t CCountryRelayNetworkManager_UpdateRelayNetwork_InvalidateChildren = 0x82A7D8;
     inline constexpr uintptr_t CCountry_InvalidateModifier_InvalidateChildren = 0x2DABC7;
     inline constexpr uintptr_t CCountry_InvalidateRelayNetworkModifier_InvalidateChildren = 0x5D7A26;
@@ -280,6 +322,9 @@ namespace CFleet {
 }
 namespace CPlanet {
     inline constexpr std::ptrdiff_t colony = 0xE0;  // tok 0x396e ref<CColony> via CColonyCarrier
+}
+namespace CShip {
+    inline constexpr std::ptrdiff_t fleet = 0xA58;  // tok 0x2c7c u32
 }
 }  // namespace ent
 

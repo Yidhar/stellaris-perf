@@ -10,6 +10,8 @@
 #include "perf_nodes.hpp"
 #include "perf_ai.hpp"
 #include "perf_weight.hpp"
+#include "perf_trigger.hpp"
+#include "perf_ships.hpp"
 #include "perf_save.hpp"
 #include "perf_writer.hpp"
 #include "perf_render.hpp"
@@ -1309,20 +1311,24 @@ void ManagerUpdateDetour(void* mgr) {
     }
 }
 
-// ---- fleet parallel-for: one fleet per chunk ------------------------------------------------
+// ---- ship parallel-for: the chunk size -------------------------------------------------------
 
-// Each micro tick CFleet::MicroUpdateParallel runs as a parallel-for over every fleet: tasks =
-// threads + 1, and each task takes chunks of max(1, fleets / tasks / 3) fleets from a shared atomic
-// index. Fleets differ enormously (one ship vs. hundreds in a doomstack), and fleets created
-// together sit next to each other, so one chunk can hold a whole battle while the other threads
-// idle and the main thread waits. NOP-ing the inlined `cmp edx, eax; cmovg eax, edx` leaves the
-// chunk at 1, so idle threads keep taking single fleets.
-// Same results: the partition only decides which thread updates which fleet; the phase runs with
-// the RNG forbidden, fleets are updated independently, and the engine already partitions by each
+// Each micro tick UpdateShipParallel runs a parallel-for over every ship of the game (the per-ship
+// step, which does its work only for ships whose fleet is in combat): tasks = threads + 1, and each
+// task takes chunks of max(1, ships / tasks / 3) ships from a shared index. The ships of a fleet,
+// and fleets created together, sit next to each other in the array, so one chunk (about 180 ships
+// on a late save) can hold a whole battle while the other threads idle and the main thread waits:
+// 13 to 16 ms per tick in a 2,000-ship battle, against 5 to 6 ms with chunks of 1 to 32 ships. One
+// ship per chunk costs a claim and a call per ship instead, 17,000 a tick on a late save, which
+// more than doubles the tick's cost outside battles (0.9 ms against 0.4 to 0.6); 16 ships per
+// chunk is as good as 1 in a battle and the cheapest outside one. The inlined
+// `cmp edx, eax; cmovg eax, edx` (chunk = max(1, ships / tasks / 3)) is replaced by `mov eax, N`.
+// Same results: the partition only decides which thread updates which ship; the phase runs with
+// the RNG forbidden, ships are updated independently, and the engine already partitions by each
 // machine's thread count while multiplayer stays in sync.
 constexpr uint8_t kGrainClamp[5] = { 0x3B, 0xD0, 0x0F, 0x4F, 0xC2 };  // cmp edx, eax; cmovg eax, edx
-constexpr uint8_t kGrainNops[5] = { 0x90, 0x90, 0x90, 0x90, 0x90 };
-bool g_grain_patched = false;
+uint8_t g_grain_now[5] = { 0x3B, 0xD0, 0x0F, 0x4F, 0xC2 };  // what the site holds
+int g_grain_chunk = 0;                                       // 0 = the engine's clamp
 
 // Replaces n bytes at addr (all inside one aligned 8-byte word) with one atomic 8-byte write,
 // after checking they still hold `from`.
@@ -1349,14 +1355,62 @@ bool PatchCode(uintptr_t addr, const uint8_t* from, const uint8_t* to, size_t n)
     return ok;
 }
 
-void SetFleetGrain1(bool on) {
-    if (!g_base || on == g_grain_patched) return;
+}  // namespace
+
+void SetShipChunk(int chunk) {
+    if (chunk < 0) chunk = 0;
+    if (!g_base || chunk == g_grain_chunk) return;
     const uintptr_t site = g_base + sdk::glob::UpdateShipParallel_GrainClamp;
-    if (PatchCode(site, on ? kGrainClamp : kGrainNops, on ? kGrainNops : kGrainClamp, 5)) {
-        g_grain_patched = on;
-        Log("fleet parallel-for chunk clamp %s", on ? "patched (1 fleet per chunk)" : "restored");
+    uint8_t to[5] = { 0xB8, 0, 0, 0, 0 };  // mov eax, chunk
+    if (chunk == 0) memcpy(to, kGrainClamp, 5);
+    else memcpy(to + 1, &chunk, 4);
+    if (PatchCode(site, g_grain_now, to, 5)) {
+        memcpy(g_grain_now, to, 5);
+        g_grain_chunk = chunk;
+        if (chunk) Log("ship parallel-for: %d ship%s per chunk", chunk, chunk == 1 ? "" : "s");
+        else Log("ship parallel-for: the engine's chunk size");
     } else {
-        Log("fleet parallel-for chunk clamp: bytes at 0x%llX did not match, left alone", (unsigned long long)site);
+        Log("ship parallel-for chunk size: bytes at 0x%llX did not match, left alone", (unsigned long long)site);
+    }
+}
+
+namespace {
+
+// ---- fleet daily update: two steps whose results nothing uses --------------------------------
+
+// CFleet::DailyUpdateSerial (main thread, every fleet, every day) (1) calls a function that fills a
+// stack array with the fleet's ship pointers and returns, the array read by nobody (the Linux build
+// has no such step: its compiler dropped it), and (2) when the fleet's origin is valid asks for the
+// fleet's leader (CFleet::GetLeader walks the ships, and for a fleet without one also their armies,
+// with a temporary array from the heap) and calls a getter on it whose result is dropped. With the
+// option on the function of (1) returns at its first byte (it has this one caller) and the `je`
+// over (2) is a `jmp`. Both only read game state, so nothing changes.
+bool g_dead_array_patched = false, g_dead_leader_patched = false;
+uint8_t g_dead_array_byte = 0;
+
+void SetFleetDailyDeadCode(bool on) {
+    if (!g_base) return;
+    const uint8_t je = 0x74, jmp = 0xEB, ret = 0xC3;
+    const uintptr_t entry = g_base + sdk::fn::CFleet_DeadShipArray;
+    const uintptr_t branch = g_base + sdk::glob::CFleet_DailyUpdateSerial_LeaderBranch;
+    if (on != g_dead_array_patched) {
+        const uint8_t first = on ? *(const uint8_t*)entry : ret;
+        const uint8_t to = on ? ret : g_dead_array_byte;
+        if (first != to && PatchCode(entry, &first, &to, 1)) {
+            if (on) g_dead_array_byte = first;
+            g_dead_array_patched = on;
+            Log("fleet daily update: the unread ship array is %s", on ? "skipped" : "filled again");
+        } else {
+            Log("fleet daily update: the ship array function at 0x%llX was left alone", (unsigned long long)entry);
+        }
+    }
+    if (on != g_dead_leader_patched) {
+        if (PatchCode(branch, on ? &je : &jmp, on ? &jmp : &je, 1)) {
+            g_dead_leader_patched = on;
+            Log("fleet daily update: the unused leader lookup is %s", on ? "skipped" : "made again");
+        } else {
+            Log("fleet daily update: the byte at 0x%llX did not match, left alone", (unsigned long long)branch);
+        }
     }
 }
 
@@ -1568,6 +1622,8 @@ bool Install(uintptr_t base) {
         jobs::Install(base);
         ai::Install(base);
         weight::Install(base);
+        trigger::Install(base);
+        ships::Install(base);
         save::Install(base);
         writer::Install(base);
         render::Install(base);
@@ -1586,7 +1642,8 @@ bool Install(uintptr_t base) {
 }
 
 void Uninstall() {
-    SetFleetGrain1(false);
+    SetShipChunk(0);
+    SetFleetDailyDeadCode(false);
     if (!g_installed) return;
     g_opinion_on = false;
     g_rule_on = false;
@@ -1649,7 +1706,8 @@ void Apply(const Settings& s) {
     }
     g_rule_profile = s.rule_profile;
     g_flag_mode = s.flag_simd;
-    SetFleetGrain1(s.fleet_parallel_grain1);
+    SetShipChunk(s.ship_parallel_chunk);
+    SetFleetDailyDeadCode(s.fleet_daily_dead_code);
     alloc::Configure(s.alloc_cache, s.alloc_cache_mb);
     combat::Want(s.combat_no_copy);
     colony::SetMode(s.colony_monthly_batch);
@@ -1662,6 +1720,8 @@ void Apply(const Settings& s) {
     ai::SetEnabled(s.ai_parallel_lpt);
     ai::SetNestedInline(s.ai_nested_inline);
     weight::SetEnabled(s.ai_weight_cache);
+    trigger::SetMode(s.trigger_eval);
+    ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk);
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
     render::SetFps(s.tick_render_fps);
@@ -1689,7 +1749,7 @@ void Apply(const Settings& s) {
         shared->frame_smoothing = s.frame_smoothing;
         shared->flag_simd = s.flag_simd;
         shared->flag_expiry_skip = s.flag_expiry_skip;
-        shared->fleet_parallel_grain1 = g_grain_patched ? 1 : 0;
+        shared->fleet_parallel_grain1 = g_grain_chunk;
         shared->opinion_cache = s.opinion_cache;
         shared->rule_cache = s.rule_cache;
         shared->fleet_manager_cache = s.fleet_manager_cache;
@@ -1723,12 +1783,12 @@ bool SetUserSettings(const Settings& s) {
     g_effective = s;
     Apply(s);
     Log("settings: frame_smoothing=%d opinion_cache=%d rule_cache=%d fleet_manager_cache=%d "
-        "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d fleet_parallel_grain1=%d modifier_flush=%d "
+        "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d ship_parallel_chunk=%d modifier_flush=%d "
         "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d "
         "latest_design_cache=%d design_upkeep_once=%d startup_log_linear=%d startup_file_cache=%d startup_lookup_hash=%d "
         "startup_script_reader=%d",
         s.frame_smoothing, (int)s.opinion_cache, s.rule_cache, (int)s.fleet_manager_cache,
-        s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, (int)s.fleet_parallel_grain1,
+        s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, s.ship_parallel_chunk,
         s.modifier_flush, (int)s.profile, (int)s.ui_power_cache, s.tooltip_cache, s.tooltip_cache_ms, s.fleet_upgrade_cache,
         s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once, s.startup_log_linear, s.startup_file_cache,
         s.startup_lookup_hash, s.startup_script_reader);
@@ -1869,7 +1929,7 @@ std::string StatsLine() {
            one("flag_simd(hits=static misses=dynamic bypass=unreadable)", g_flag_stats, g_flag_mode.load() != 0) +
            " mismatches=" + std::to_string(g_flag_mismatch.load()) + " | " +
            one("flag_expiry_skip(hits=skipped)", g_expiry_stats, g_expiry_skip.load()) +
-           " | tick_render_fps=" + (render::Installed() ? std::to_string(render::Dropped()) + " dropped / " + std::to_string(render::Passed()) + " drawn" : std::string("unavailable")) + " | combat_no_copy=" + (combat::Patched() ? "on" : (combat::Installed() ? "off" : "unavailable")) + " | " + colony::Stats() + " | " + nodes::Stats() + " | " + jobs::Stats() + " | " + ai::Stats() + " | " + weight::Stats() + " | " + save::Stats() + " | " + writer::Stats() + " | " + AllocStats() + " | " + phase::Summary() + " | " + FlushStats() + " | " + ScopeStats() +
+           " | tick_render_fps=" + (render::Installed() ? std::to_string(render::Dropped()) + " dropped / " + std::to_string(render::Passed()) + " drawn" : std::string("unavailable")) + " | combat_no_copy=" + (combat::Patched() ? "on" : (combat::Installed() ? "off" : "unavailable")) + " | " + colony::Stats() + " | " + nodes::Stats() + " | " + jobs::Stats() + " | " + ai::Stats() + " | " + weight::Stats() + " | " + trigger::Stats(g_ms_per_cycle) + " | " + ships::Stats(g_ms_per_cycle) + " | " + save::Stats() + " | " + writer::Stats() + " | " + AllocStats() + " | " + phase::Summary() + " | " + FlushStats() + " | " + ScopeStats() +
            " | gen=" + std::to_string(g_gen.load()) + prof;
 }
 

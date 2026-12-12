@@ -10,6 +10,8 @@ namespace perf {
 void SetLogDirectory(const std::wstring& dir);
 std::wstring LogDirectory();
 void Log(const char* fmt, ...);
+// The ship parallel-for's chunk size (ship_parallel_chunk): 0 = the engine's own. A 5-byte code patch.
+void SetShipChunk(int chunk);
 struct SharedStats;
 SharedStats* Shared();  // the published statistics (perf_shared.hpp), null before Install or after Uninstall
 
@@ -102,9 +104,13 @@ struct Settings {
     // Modifier graph flush: 0 = the game's parallel job always, 1 = rebuild small, fully known dirty
     // sets serially on the main thread, 2 = verify (both, node contents compared)
     int modifier_flush = 0;
-    // Fleet parallel-for (each micro tick): one fleet per chunk instead of fleets / tasks / 3, so a
-    // doomstack does not leave the other threads idle (a 5-byte code patch, restored when off)
-    bool fleet_parallel_grain1 = true;
+    // Ship parallel-for (each micro tick): this many ships per chunk instead of ships / tasks / 3, so a
+    // battle is not one thread's chunk while the others idle; 0 = the engine's (a 5-byte code patch,
+    // restored when 0)
+    int ship_parallel_chunk = 16;
+    // Fleet daily update: an array nobody reads is not filled and a leader lookup whose result is
+    // dropped is not made (two one-byte code patches, restored when off)
+    bool fleet_daily_dead_code = true;
     // Large-block recycler (perf_alloc.hpp): the engine's big temporary arrays get back the block the same
     // thread freed last, still warm in that core's cache. alloc_cache_mb is what each thread keeps cached.
     bool alloc_cache = true;
@@ -148,6 +154,15 @@ struct Settings {
     // the other busy workers do not take (perf_ai.hpp); same results. Measured: within noise (the inlined work
     // replaces the wait one for one), so off.
     bool ai_nested_inline = false;
+    // Script triggers: a tree is evaluated by one loop that calls the leaves directly and asks the scope's IsValid
+    // once, instead of the engine's Evaluate / IsScopeOk / ActualEvaluate calls per node (perf_trigger.hpp); same
+    // results. 0 off, 1 on, 2 verify (every tree also evaluated by the engine, the answers compared)
+    int trigger_eval = 1;
+    // Micro update: on ticks with few fighting ships the per-ship step runs for those ships alone on the main thread,
+    // with the random numbers the engine's batch would have given them, instead of a parallel-for over every ship of
+    // the game (perf_ships.hpp); same results. 0 off, 1 on, 2 verify (the engine's ticks compared with the prediction)
+    int ship_combat_only = 0;
+    int ship_combat_only_max = 16;
     // Save files: the numbers formatted by plain integer code instead of the C runtime's printf (perf_save.hpp);
     // same text, checked against the runtime at install
     bool save_fast_format = true;

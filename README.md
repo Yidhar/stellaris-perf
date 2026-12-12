@@ -72,12 +72,43 @@ are off pass straight through to the engine.
   containers are left to the engine.
 - **Daily flag expiry** (`flag_expiry_skip`). The expiry pass touches only flags that have a timer; containers
   without a timed flag are skipped, since the engine would change nothing there.
-- **Fleet update, one fleet per work chunk** (`fleet_parallel_grain1`). The engine's per-micro-tick fleet and ship
-  update divides the fleets over its worker threads in chunks of `fleets / tasks / 3`. With a few very large fleets
-  one chunk holds the big fleet while the other threads sit idle. A 5-byte patch of the chunk-size clamp makes every
-  fleet its own chunk. This phase runs with random numbers disabled and fleets are independent of each other, so which
-  thread updates which fleet cannot change a result (the engine's own chunking already varies with the thread count).
-  The original bytes are restored when the key is turned off.
+- **Per-ship update in small chunks** (`ship_parallel_chunk`, was `fleet_parallel_grain1`). Ten times a game day the
+  engine runs a parallel-for over every ship of the game (the per-ship step, which only does work for ships whose fleet
+  is in combat) in chunks of `ships / tasks / 3`, about 180 ships on a late save. The ships of a fleet sit next to each
+  other in that array, so one chunk can hold a whole battle while the other threads idle and the main thread waits:
+  13 to 16 ms per tick in a 2,000-ship battle. A 5-byte patch of the chunk-size clamp sets the chunk to 16 ships: as
+  fast as one ship per chunk in a battle (5 to 6 ms per tick) and the cheapest setting outside one (about 0.4 ms per
+  tick on a late save; one ship per chunk, the plugin's earlier default, costs 0.9 ms there, the engine's own 0.6).
+  This phase runs with random numbers disabled and ships are independent of each other, so which thread updates which
+  ship cannot change a result (the engine's own chunking already varies with the thread count). `0` restores the
+  engine's bytes.
+- **Script triggers evaluated by one loop per tree** (`trigger_eval`). Every node of a trigger (`has_technology = x`,
+  `AND = { }`, `NOT = { }`, a scripted trigger) is an object whose virtual `Evaluate` reads the script profiler's
+  switch, calls the virtual `IsScopeOk` (a virtual for the class's scope mask, the scope's virtual `IsValid` with a
+  pool lookup and another virtual call) and then the virtual `ActualEvaluate`, which for AND / OR / NOT calls the
+  children's `Evaluate`. A late save evaluates about 850,000 nodes per game day on the main thread alone (4.4 million
+  on the first of a month), and trigger evaluation is 15 % of the main thread there (24 % in a heavily modded scene).
+  With this on `CTrigger::Evaluate` is replaced by a loop that knows each trigger class's kind and scope mask (read
+  from the 1,180 class vtables when the plugin loads), calls the leaves' `ActualEvaluate` directly, asks the scope's
+  `IsValid` once per tree instead of once per node, and skips the check for classes that accept any scope. A wrong
+  scope (the engine's error message), a tree evaluated for a tooltip, a class the table does not know and the script
+  profiler all go to the engine's own code, and the leaves are called in the engine's order, so the results are the
+  same. Measured on the same trees (verify mode, the two taking turns at going first): a tree takes 14 % less time on
+  a late save and 10 % less in the stress scene, about 2 % of a game day; 112 million trees compared, no difference
+  (see [`bench/RESULTS.md`](bench/RESULTS.md)).
+- **Fleet daily update without two unused steps** (`fleet_daily_dead_code`). `CFleet::DailyUpdateSerial` (every fleet,
+  every day, main thread) fills a stack array with the fleet's ship pointers that nothing reads, and asks for the
+  fleet's leader (a walk over the ships, and for a fleet without one over their armies) only to drop the answer. Two
+  one-byte patches skip both; they only read game state, so nothing changes. About 0.8 ms per game day on a late save.
+- **Per-ship update for the fighting ships alone** (`ship_combat_only`, experimental, off). Replaces the per-ship
+  parallel-for on every tick: one pass over the ship array asks the engine's own `CShip::HasCombat` once per fleet,
+  the fighting ships get the random numbers the engine's batch would have given them (from the engine's generator with
+  its counter set to each ship's index), and the engine's per-chunk function runs over them alone, on the main thread
+  for up to `ship_combat_only_max` ships and through the engine's parallel-for above that. Exact (verify mode `2`:
+  15 million ship updates, every number, the fighting set and the counter equal), but measured no faster than
+  `ship_parallel_chunk=16`: the pass over 17,000 ships costs 0.16 to 0.23 ms per tick, what the engine's region costs
+  when it has nothing to do. Kept for larger ship counts and as a measurement (`3` times the engine's tick, `4` takes
+  a different chunk size every tick and times each).
 - **Fleet manager window: military power cache** (`fleet_manager_cache`). The template list recomputes every ship's
   full stats each frame only to print a fleet's power. The result is cached inside `CFleetManagerView::Update` alone
   (the AI and the simulation call the same engine function and are not touched), for at most one second of real time
@@ -444,7 +475,11 @@ clones.
 | Key | Default | Meaning |
 |---|---|---|
 | `frame_smoothing` | `-1` | `-1` leave the game's setting, `0` off, `1` on |
-| `fleet_parallel_grain1` | `1` | one fleet per parallel work chunk |
+| `ship_parallel_chunk` | `16` | ships per chunk of the per-ship parallel update (`0` = the engine's `ships / tasks / 3`); the old key `fleet_parallel_grain1` is still read (`1` = this default, `0` = off) |
+| `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed) |
+| `fleet_daily_dead_code` | `1` | the fleets' daily update without an array nobody reads and a leader lookup whose result is dropped |
+| `ship_combat_only` | `0` | experimental: the per-ship update for the fighting ships alone; `2` verify, `3` / `4` measurements; measured no gain over `ship_parallel_chunk` |
+| `ship_combat_only_max` | `16` | with `ship_combat_only`: up to this many fighting ships run on the main thread, more through the engine's parallel-for |
 | `alloc_cache` | `1` | large-block recycler for the engine's `operator new` / `free` |
 | `alloc_cache_mb` | `8` | most memory each thread keeps cached (MB, `0` = off) |
 | `combat_no_copy` | `1` | share the combat participants table's object instead of copying it per ship |
