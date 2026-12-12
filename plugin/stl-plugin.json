@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "stellaris-perf",
   "name": "Performance",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "Faster game start, fleet updates, fleet windows, tooltips and flag checks, optional per-day caches. Multiplayer: every player needs the plugin with the same settings.",
   "dll": "stellaris_perf.dll",
   "game": { "exe_timestamps": ["0x6B12A621"] },
