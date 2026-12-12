@@ -76,13 +76,13 @@ def main():
     ap.add_argument("--on", type=int, default=1)
     ap.add_argument("--timeout", type=float, default=400)
     a = ap.parse_args()
-    if a.key not in ab_setting.KEYS:
-        raise SystemExit(f"unknown key {a.key}; one of {', '.join(ab_setting.KEYS)}")
+    if a.key not in ab_setting.DEFAULTS:
+        raise SystemExit(f"unknown key {a.key}; one of {', '.join(ab_setting.DEFAULTS)}")
     folder = os.path.join(benchlib.stellaris_data_dir(), "save games", a.folder)
     settings = dict(ab_setting.DEFAULTS)
     settings[a.key] = a.off
     benchlib.write_perf_ini(**settings)
-    game_session.load(a.save, a.folder, a.timeout)
+    game_session.load(a.save, a.folder, a.timeout, mods="none")
     bench = benchlib.Bench(tries=100)
     bench.cmd("pause 1")
     time.sleep(2)

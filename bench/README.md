@@ -12,7 +12,8 @@ Automated performance measurement for `stellaris_perf.dll`. Nothing here is need
 | `scripts/bench_fm.py` | A/B in one continuous run, no save reloads needed. |
 | `scripts/ab_setting.py` | A/B of any `stellaris_perf.ini` keys in one running game, ABBA / BAAB groups, reporting wall milliseconds and process CPU milliseconds per game day with a paired 95 % interval. Meant for battles that only last a few dozen days: run it once per group after `game_session.py load`. |
 | `scripts/regress_ab.py` | Effect of one arm over the `ab_setting.py` output files of several groups, with group and position fixed effects and a 95 % interval (needs numpy). Results: [RESULTS.md](RESULTS.md). |
-| `scripts/game_session.py` | Automatic save loading: restarts the game on a chosen save, loads the DLLs, pauses, opens the fleet manager. |
+| `scripts/game_session.py` | Automatic save loading: starts the game on a chosen save with a chosen set of mods, loads the plugin 5 s after the start and the bench DLL once the engine has started, pauses; `close` ends that game and puts the user's `continue_game.json` and `dlc_load.json` back. It only ever closes the game it started. |
+| `scripts/phase_ab.py` | The plugin's phase timing (`phase_profile`) of two settings alternated in blocks of game days in one running game: per kind of day, every phase's mean with a 95 % interval of the difference, and the simulation phases summed. Any ini key, `phase_extra` included. |
 | `scripts/save_compare.py` | Checks that an ini key leaves a save file's bytes unchanged: from one paused game, saves with the key off and on (the bench DLL's `save` command) and compares the archives' entries byte for byte. |
 | `scripts/stellaris_paths.py` | Finds the game folder (Steam libraries) and the Documents folder; used by the other scripts. |
 | `scripts/gui_check.py` | Live check of the GUI caches without the real mouse or keyboard: loads a save, selects the player's largest fleet (`select`), puts the engine's mouse on given points (`mouse`), runs the caches in verify mode and off / on. |
@@ -59,10 +60,11 @@ python bench\scripts\bench_fm.py --no-fm-check --config off:opinion_cache=0 --co
 ### Automatic save loading
 
 ```powershell
-python bench\scripts\game_session.py load arena_base --fleet-manager   # closes the game, points continue_game.json at the save,
-                                                                      # starts with --continuelastsave, loads both DLLs, waits
-                                                                      # for the load, pauses, presses F9 to open the fleet manager
-python bench\scripts\game_session.py restore                          # puts the original continue_game.json back
+python bench\scripts\game_session.py load b46_2350 --mods none        # points continue_game.json at the save, sets the playset
+                                                                      # (none, a file of mod descriptors, or a list), starts with
+                                                                      # --continuelastsave, loads the DLLs, waits for the load, pauses
+python bench\scripts\game_session.py close                            # closes that game, puts continue_game.json and dlc_load.json back
+python bench\scripts\phase_ab.py 24 10 out.json --a trigger_eval=0 --b trigger_eval=1   # 24 blocks of 10 game days, A B B A ...
 python bench\scripts\bench_fm.py --reload arena_base --warmup 5 --blocks 10 --days 3 --settle 1 --config ... --config ...
 ```
 
@@ -96,6 +98,20 @@ python bench\stress_mod\gen_stress_mod.py --help                # every scale kn
 ```
 
 Remember to run `--disable` when you are done: with the mod enabled the game is far slower than normal.
+
+A scene for measurements has to stay the same while they run. With the default knobs the arena's battle comes and goes
+(the fleets are topped up every 10 days and the player's side runs out of respawns after about 100 days), which hides
+any effect smaller than the battle's own swing. A sustained one:
+
+```powershell
+python bench\stress_mod\gen_stress_mod.py --ai_pop_mult 3 --arena_period 2 --arena_player_refill_every 1 --arena_player_respawn_max 1000000
+python bench\scripts\game_session.py load <a late save> --mods mod/zz_perf_stress.mod
+```
+
+Run it for about 120 game days (the arena is set up on the first of the next month and takes two months to settle),
+then save it with the bench DLL's `save <name>` command and load that save for the measurements. On a 2350 save of a
+huge galaxy this gives 600 to 700 ms per game day against 270 without the mod, about 2,000 ships in one battle, three
+times the AI pops, and script triggers at a quarter of the main thread.
 
 ## Known limits
 

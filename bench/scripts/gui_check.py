@@ -196,6 +196,9 @@ def close(_):
             os.remove(saved)
     if os.path.exists(benchlib.PERF_INI):
         os.remove(benchlib.PERF_INI)
+    for leftover in (game_session.BACKUP, game_session.DLC_BACKUP, game_session.PID_FILE):  # this script keeps its own copies
+        if os.path.exists(leftover):
+            os.remove(leftover)
     print("closed the test game, restored dlc_load.json and continue_game.json, removed the test ini")
 
 

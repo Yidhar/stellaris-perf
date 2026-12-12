@@ -13,7 +13,8 @@
 | `scripts/dllctl.py` | 加载或卸载两个 DLL。加载是远程 `LoadLibraryW`；卸载通过设置 DLL 自己的事件，由 DLL 摘掉钩子、等进行中的调用都结束后自行卸载，从不在外部调用 `FreeLibrary`。 |
 | `scripts/bench_fm.py` | 在一次连续运行里做 A/B，不需要读档。 |
 | `scripts/ab_setting.py` | 在运行中的游戏里对任意 `stellaris_perf.ini` 键做 A/B，ABBA / BAAB 分组，报告每个游戏日的墙钟毫秒和进程 CPU 毫秒，以及配对的 95% 区间。适用于只持续几十天的战斗：每组在 `game_session.py load` 之后运行一次。 |
-| `scripts/game_session.py` | 自动读档：用指定存档重启游戏，加载 DLL，暂停，打开舰队管理器。 |
+| `scripts/game_session.py` | 自动读档：用指定存档和指定的一组 mod 启动游戏，启动 5 秒后加载插件、引擎启动完成后加载 bench DLL，暂停；`close` 关掉这局游戏并把用户的 `continue_game.json`、`dlc_load.json` 放回去。它只会关自己启动的那个游戏。 |
+| `scripts/phase_ab.py` | 在一局运行中的游戏里按若干游戏日为一块交替两组设置，比较插件的阶段计时（`phase_profile`）：按日子的种类给出每个阶段的均值和差值的 95% 区间，以及模拟各阶段之和。任何 ini 键都可以，包括 `phase_extra`。 |
 | `scripts/save_compare.py` | 检查某个 ini 键不改变存档的字节：在同一个暂停的游戏里分别以该键关、开各存一次（bench DLL 的 `save` 命令），逐字节比较存档里的每个条目。 |
 | `scripts/stellaris_paths.py` | 找到游戏目录（Steam 库）和 Documents 目录，其他脚本都用它。 |
 | `scripts/gui_check.py` | 不用真实鼠标和键盘实机检查界面缓存：读档、选中玩家最大的舰队（`select`）、把引擎的鼠标放到指定坐标（`mouse`），以校验模式和开关对比两种方式运行各项缓存。 |
@@ -56,9 +57,11 @@ python bench_fm.py --no-fm-check --config off:opinion_cache=0 --config on:opinio
 ## 自动读档（`scripts/game_session.py`）
 
 ```powershell
-python bench\scripts\game_session.py load arena_base --fleet-manager   # 关闭游戏，改写 continue_game.json，用 --continuelastsave 启动，
-                                                                  # 加载两个 DLL，等读档完成，暂停，按 F9 打开舰队管理器
-python bench\scripts\game_session.py restore                           # 恢复原来的 continue_game.json
+python bench\scripts\game_session.py load b46_2350 --mods none        # 改写 continue_game.json，设置这次启动的 mod（none、一个列着 mod
+                                                                      # 描述文件的文本、或直接给列表），用 --continuelastsave 启动，
+                                                                      # 加载 DLL，等读档完成，暂停
+python bench\scripts\game_session.py close                            # 关掉这局游戏，恢复 continue_game.json 和 dlc_load.json
+python bench\scripts\phase_ab.py 24 10 out.json --a trigger_eval=0 --b trigger_eval=1   # 24 块、每块 10 个游戏日，A B B A ...
 python bench\scripts\bench_fm.py --reload arena_base --warmup 5 --blocks 10 --days 3 --settle 1 --config ... --config ...
 ```
 
@@ -83,6 +86,15 @@ python bench\stress_mod\gen_stress_mod.py --help                # 所有规模�
 ```
 
 用完记得运行 `--disable`：启用这个 mod 时游戏比正常慢得多。不假设这台机器的任何路径：游戏目录从 Steam 库里找（注册表和 `libraryfolders.vdf`），`Documents` 取自系统（`scripts/stellaris_paths.py`）。游戏在别处时设置 `STELLARIS_DIR`，要用别的插件文件夹设置 `STELLARIS_PERF_DIR`，`xperf.exe` 不在 `PATH` 也不在 Windows Kit 里时给 `tools/pmc_report.py` 设置 `XPERF`。
+
+用来测量的场景在测量期间必须保持不变。默认参数下竞技场的战斗时强时弱（每 10 天补一次舰队，约 100 天后玩家一方的重生次数用完），小于战况波动的效果全被淹没。要一个持续稳定的场景：
+
+```powershell
+python bench\stress_mod\gen_stress_mod.py --ai_pop_mult 3 --arena_period 2 --arena_player_refill_every 1 --arena_player_respawn_max 1000000
+python bench\scripts\game_session.py load <一个晚期存档> --mods mod/zz_perf_stress.mod
+```
+
+跑大约 120 个游戏日（竞技场在下个月 1 号建立，再过两个月才稳定），然后用 bench DLL 的 `save <名字>` 命令存档，之后的测量都读这个存档。在巨型银河的 2350 年存档上，这样得到每个游戏日 600~700 ms（不带 mod 是 270），一场约 2000 条船的战斗，AI 人口三倍，脚本触发器占主线程四分之一。
 
 
 ## 已知限制

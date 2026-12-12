@@ -1,12 +1,15 @@
 """Restarts Stellaris straight into a save and prepares it for a benchmark, without the menus.
 
-    python game_session.py load <save name> [--folder "11_638438808"] [--timeout 400]
-    python game_session.py restore        # put the original continue_game.json back
+    python game_session.py load <save name> [--folder "15_-1971600504"] [--mods none|<file>|<list>] [--timeout 400]
+    python game_session.py close          # close the game `load` started and put the user's files back
+    python game_session.py restore        # put the user's continue_game.json and dlc_load.json back
 
-`load`: lets stellaris_perf/bench unload themselves, closes the game, points continue_game.json at the
-save, starts `stellaris.exe -dx11 --continuelastsave` (the engine's own "continue" path) from the game
-directory, loads both DLLs, waits until the save is in game, then pauses at speed 4.
-The first `load` keeps a copy of the original continue_game.json (continue_game.json.perfbench_backup).
+`load`: closes the game a previous `load` started (it refuses while any other stellaris.exe runs), points
+continue_game.json at the save, sets the playset when --mods is given, starts `stellaris.exe -dx11 --continuelastsave`
+(the engine's own "continue" path) from the game directory, loads stellaris_perf.dll 5 s after the start (as the
+launcher does) and the bench DLL once the engine has finished starting, waits until the save is in game, then pauses
+at speed 4. The first `load` keeps copies of the user's continue_game.json and dlc_load.json (*.perfbench_backup);
+`restore` / `close` put them back and delete the copies.
 """
 import argparse
 import json
@@ -92,25 +95,44 @@ def open_fleet_manager(pid, tries=4):
 
 DOCS = stellaris_data_dir()
 CONTINUE = os.path.join(DOCS, "continue_game.json")
+DLC_LOAD = os.path.join(DOCS, "dlc_load.json")
 BACKUP = CONTINUE + ".perfbench_backup"
+DLC_BACKUP = DLC_LOAD + ".perfbench_backup"
+PID_FILE = os.path.join(DOCS, "perfbench_game.pid")  # the game this script started, the only one it closes
+TIME_LOG = os.path.join(DOCS, "logs", "time.log")
+
+
+def own_pid():
+    try:
+        with open(PID_FILE, encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def close_game(timeout=60):
+    """Closes the game `load` started. A stellaris.exe this script did not start (the user's own session) is never
+    touched: the call stops instead."""
     pids = game_pids()
     if not pids:
+        if os.path.exists(PID_FILE):
+            os.remove(PID_FILE)
         return
-    if len(pids) == 1:
-        for key in ("perf", "bench"):
-            try:
-                dllctl.unload(pids[0], key)
-            except Exception as e:  # the game may already be gone
-                print(f"unload {key}: {e}")
-    subprocess.run(["taskkill", "/F", "/IM", "stellaris.exe"], capture_output=True)
+    mine = own_pid()
+    if pids != [mine]:
+        raise SystemExit(f"stellaris.exe {pids} was not started by game_session.py (started: {mine}); close it yourself first")
+    for key in ("perf", "bench"):
+        try:
+            dllctl.unload(mine, key)
+        except Exception as e:  # the game may already be gone
+            print(f"unload {key}: {e}")
+    subprocess.run(["taskkill", "/F", "/PID", str(mine)], capture_output=True)
     deadline = time.time() + timeout
     while game_pids() and time.time() < deadline:
         time.sleep(0.5)
     if game_pids():
         raise SystemExit("stellaris.exe did not exit")
+    os.remove(PID_FILE)
 
 
 def point_continue_at(folder, name):
@@ -123,25 +145,87 @@ def point_continue_at(folder, name):
         json.dump({"title": f"save games/{folder}/{name}", "desc": name, "date": ""}, f, ensure_ascii=False, indent="\t")
 
 
-def load(name, folder, timeout, fleet_manager=False):
+def read_mods(spec):
+    """`none`, or a file with mod descriptors (mod/ugc_123.mod; commas, spaces or newlines between them), or the
+    descriptors themselves, comma separated."""
+    if spec in (None, "", "none"):
+        return []
+    text = spec
+    if os.path.exists(spec):
+        with open(spec, encoding="utf-8") as f:
+            text = f.read()
+    return [m.strip() for m in text.replace(",", " ").split() if m.strip()]
+
+
+def set_mods(mods):
+    """The playset of the next start. The user's dlc_load.json is kept once (restore puts it back)."""
+    if not os.path.exists(DLC_BACKUP) and os.path.exists(DLC_LOAD):
+        shutil.copyfile(DLC_LOAD, DLC_BACKUP)
+    try:
+        with open(DLC_LOAD, encoding="utf-8") as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        conf = {"disabled_dlcs": []}
+    conf["enabled_mods"] = mods
+    with open(DLC_LOAD, "w", encoding="utf-8") as f:
+        json.dump(conf, f, separators=(",", ":"))
+
+
+def restore():
+    """Puts the user's continue_game.json and dlc_load.json back and forgets the copies, so the next `load` keeps
+    whatever the user has by then."""
+    for backup, path in ((BACKUP, CONTINUE), (DLC_BACKUP, DLC_LOAD)):
+        if os.path.exists(backup):
+            shutil.copyfile(backup, path)
+            os.remove(backup)
+            print(f"restored {path}")
+
+
+def wait_started(proc_alive, t0, deadline):
+    """Until the engine wrote "Startup real time" to time.log. The bench DLL hooks Present through the swap chain's
+    vtable: loaded before the game created its device (a modded start is slower than 5 s), the Steam overlay hooks over
+    it afterwards and the two recurse into a stack overflow."""
+    while True:
+        if not proc_alive():
+            raise SystemExit("the game exited during startup")
+        if time.time() > deadline:
+            raise SystemExit("the game did not finish starting in time")
+        try:
+            if os.path.getmtime(TIME_LOG) >= t0:
+                with open(TIME_LOG, encoding="utf-8", errors="replace") as f:
+                    if "Startup real time" in f.read():
+                        return
+        except OSError:
+            pass
+        time.sleep(0.5)
+
+
+def load(name, folder, timeout, fleet_manager=False, mods=None, perf=True):
     close_game()
     point_continue_at(folder, name)
+    if mods is not None:
+        set_mods(read_mods(mods))
     game = require_game_dir()
-    subprocess.Popen([os.path.join(game, "stellaris.exe"), "-dx11", "--continuelastsave"], cwd=game,
-                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
-    deadline = time.time() + timeout
-    while len(game_pids()) != 1:
-        if time.time() > deadline:
-            raise SystemExit("stellaris.exe did not start")
-        time.sleep(1)
-    pid = game_pids()[0]
-    time.sleep(5)  # let the exe map its image and the loader settle before the remote LoadLibrary
-    for key in ("bench", "perf"):
-        if not dllctl.load(pid, key):
-            raise SystemExit(f"could not load {key}")
+    t0 = time.time()
+    proc = subprocess.Popen([os.path.join(game, "stellaris.exe"), "-dx11", "--continuelastsave"], cwd=game,
+                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+    pid = proc.pid
+    with open(PID_FILE, "w", encoding="ascii") as f:
+        f.write(str(pid))
+    deadline = t0 + timeout
+    time.sleep(5)  # the launcher loads plugins 5 s after the start
+    if perf and not dllctl.load(pid, "perf"):
+        raise SystemExit("could not load perf")
+    wait_started(lambda: proc.poll() is None, t0, deadline)
+    print(f"startup {time.time() - t0:.1f} s")
+    time.sleep(2)
+    if not dllctl.load(pid, "bench"):
+        raise SystemExit("could not load bench")
     bench = Bench(tries=200)
     last, stable = None, 0
     while time.time() < deadline:
+        if proc.poll() is not None:
+            raise SystemExit(f"the game exited while loading (code {proc.returncode})")
         try:
             st = bench.status()
         except SystemExit:
@@ -166,20 +250,26 @@ def load(name, folder, timeout, fleet_manager=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=["load", "restore"])
+    ap.add_argument("action", choices=["load", "close", "restore"])
     ap.add_argument("name", nargs="?")
-    ap.add_argument("--folder", default="11_638438808")
+    ap.add_argument("--folder", default="15_-1971600504")
     ap.add_argument("--timeout", type=float, default=400)
     ap.add_argument("--fleet-manager", action="store_true", help="open the fleet manager after loading (F9)")
+    ap.add_argument("--mods", default=None,
+                    help="the playset of this start: none, a file with mod descriptors, or mod/a.mod,mod/b.mod "
+                         "(default: dlc_load.json as it is)")
+    ap.add_argument("--no-perf", action="store_true", help="do not load stellaris_perf.dll (the bench DLL alone)")
     a = ap.parse_args()
     if a.action == "restore":
-        if os.path.exists(BACKUP):
-            shutil.copyfile(BACKUP, CONTINUE)
-            print(f"restored {CONTINUE}")
+        restore()
+        return 0
+    if a.action == "close":
+        close_game()
+        restore()
         return 0
     if not a.name:
         raise SystemExit("load needs a save name")
-    load(a.name, a.folder, a.timeout, a.fleet_manager)
+    load(a.name, a.folder, a.timeout, a.fleet_manager, a.mods, not a.no_perf)
     return 0
 
 

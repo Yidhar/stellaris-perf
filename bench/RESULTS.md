@@ -1,4 +1,4 @@
-# Measured effect (Stellaris 4.5.2)
+# Measured effect (Stellaris 4.5.2 to 4.6.2)
 
 All numbers are game days played per wall-clock time under the plugin's defaults ("all on") against the same plugin with
 every optimization switched off ("all off"), in one game session per group, measured with
@@ -169,6 +169,78 @@ of lines, and the lines that differ are of the same kinds and number as between 
 What is left of a 24-mod start with the plugin (47 s): about 17 s before the script databases (half of it waiting for
 the parallel asset loading), 12 s in the script databases, 19 s after the full bar, most of it the compilation of
 scripted triggers and effects for every different set of arguments.
+
+## Script triggers, the per-ship update, the fleets' daily update (Stellaris 4.6.2)
+
+Saves: `b46_2350` (year 2350, huge galaxy, 30 + 30 AI empires, no mods; 270 ms per game day with the plugin) and
+`stress46_s`, the same save with the stress mod's sustained scene (see the [bench README](README.md#stress-test-mod):
+about 2,000 ships in one battle, three times the AI pops; 600 to 700 ms per game day). Sampled before the changes
+(120 s, every thread): `CTrigger::Evaluate` inclusive is 14.8 % of the main thread on `b46_2350` and 23.7 % in the
+stress scene, `UpdateShipParallel` 4.3 % and 6.5 %, `CFleet::DailyUpdateSerial` 2.7 %.
+
+**`trigger_eval`.** The verify mode evaluates every tree both ways; the two take turns at going first and only the
+first run of a tree is timed, so both sums are over like trees with a cold cache:
+
+| scene | trees compared | mismatches | a tree, the engine | a tree, the loop | |
+|---|---|---|---|---|---|
+| `b46_2350`, 40 days at speed 5 | 37.0 million | 0 | 0.327 us | 0.275 us | -15.9 % |
+| stress scene, 40 days | 52.5 million | 0 | 0.430 us | 0.385 us | -10.5 % |
+| `b46_2350` paused with a fleet window open, then 25 days | 22.4 million | 0 | 0.106 us | 0.087 us | -17.5 % |
+
+Times the share of trigger evaluation that is about 2 % of the main thread on the late save and 2.5 % in the stress
+scene. In the stress scene 39,000 nodes had a scope of the wrong type and went to the engine's error path. What the
+loop does not buy: the node objects are separate allocations, and the cache misses of walking them only moved from
+the engine's AND loop into the plugin's (the sampled self time of the engine's AND body was 3 % of the main thread and
+looked removable; it was those misses). The scope's `IsValid` is asked 0.6 times per tree instead of once per node that has a scope mask, and not at all for
+the trees a scope change starts (`CContextTrigger` has just asked).
+
+**`ship_parallel_chunk`.** The main thread's time in `UpdateShipParallel` per tick, with the chunk size changing at
+every tick (the plugin's measurement mode `ship_combat_only=4`), so that every size sees the same battle; means of
+three or four rounds of 300 to 400 ticks:
+
+| ships per chunk | `b46_2350` (17,600 ships, 50 to 330 fighting) | battle (19,300 ships, 1,300 to 2,200 fighting) |
+|---|---|---|
+| the engine's (`ships / tasks / 3`, about 180) | 0.63 ms | 13.2 to 16.1 ms |
+| 1 (the plugin's default until now) | 0.92 ms | 4.7 to 5.8 ms |
+| 4 | 0.62 ms | 4.8 to 5.6 ms |
+| 8 | 0.53 ms | 5.0 to 5.4 ms |
+| 16 | 0.38 ms | 4.9 to 6.1 ms |
+| 32 | 0.62 ms | 5.1 to 5.9 ms |
+| 64 | 0.41 ms | 5.7 to 6.8 ms |
+| 128 | 0.45 ms | 7.3 to 8.7 ms |
+| the fighting ships alone (`ship_combat_only`) | 0.55 ms | 4.7 to 6.2 ms |
+
+Outside a battle the numbers scatter (the waiting main thread may draw a frame), but one ship per chunk is the worst
+there by a wide margin: 17,600 claims of one ship. In a battle everything from 1 to 32 is the same and the engine's
+own chunk is three times slower. 16 is the default: 0.5 ms per tick less than before on the late save (5 ms per game
+day), the same as before in a battle.
+
+**`ship_combat_only`** (off). Exact: its verify mode predicts, before the engine's tick, which ships fight and every
+ship's random number, and compares with the engine's calls of the per-ship function: 6.8 million ship updates on
+`b46_2350` and 7.9 million in the stress scene, every number, the fighting set, the call count and the random counter
+equal. Not faster: the pass over the ship array is 0.16 to 0.23 ms per tick (the fleet handle of 17,600 ships, a cache
+miss each), a fighting ship's step 4.5 to 8 us, and a parallel region costs the main thread about 0.3 ms to start and
+wait for however little it holds, so few fighting ships run serially (below about 60) and many run as the engine's
+region would with a good chunk size.
+
+**`fleet_daily_dead_code`.** From the samples: `CFleet::GetLeader` called from the daily update is 0.23 % of the main
+thread, the unread ship array 0.07 %, together about 0.8 ms per game day.
+
+**All three against the settings before them** (`trigger_eval=0 ship_parallel_chunk=1 fleet_daily_dead_code=0`
+against the defaults), `scripts/phase_ab.py`, blocks of 10 game days alternating in one run:
+
+| scene | days per arm | simulation phases, before | after | difference (95 % interval) | medians |
+|---|---|---|---|---|---|
+| `b46_2350` | 200 | 221.3 ms | 210.2 ms | -11.1 ms +/- 9.0 (-5.0 %) | 209.4 / 197.3 |
+| stress scene | 100 | 726.5 ms | 718.3 ms | -8.3 ms +/- 44 (-1.1 %) | 718.2 / 692.6 |
+
+On the late save the wall time per normal day went from 289 to 278 ms (medians 268 / 253), the daily AI phase from
+22.6 to 21.3 ms. In the stress scene only the AI phase's change (27.7 to 22.4 ms, +/- 3.6) is outside the noise of a
+day there.
+
+**Measured and left alone.** The cloak check at the end of `CCountry::CanSee(CFleet)`: the whole function is 0.3 % of
+the main thread (28,000 calls a day). `CModifierNodeManager::CollectInvalid` and the AI's fleet sort by distance: not
+among the first forty functions of the worker threads, no samples on the main thread.
 
 ## Tried, no measurable effect (not shipped)
 

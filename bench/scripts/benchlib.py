@@ -160,55 +160,37 @@ class PerfStats:
         return dict(zip(PERF_STATS_FIELDS, struct.unpack(PERF_STATS_FMT, self.m.read(struct.calcsize(PERF_STATS_FMT)))))
 
 
-def write_perf_ini(frame_smoothing=-1, opinion_cache=0, rule_cache=0, fleet_manager_cache=0,
-                   fleet_manager_reinforce_ms=0, flag_simd=0, flag_expiry_skip=0, profile=0, rule_profile=0,
-                   modifier_flush=0, modifier_flush_max=32, fleet_parallel_grain1=0,
-                   scope_profile=0, alloc_cache=0, alloc_cache_mb=8, combat_no_copy=0, colony_monthly_batch=0, pop_jobs_single_pass=0, pop_faction_batch=0,
-                   pop_jobs_node_batch=0, pop_jobs_flush_first=0, node_trace=0, modifier_cascade_gate=0, ai_parallel_lpt=0, ai_weight_cache=0, ai_nested_inline=0, save_fast_format=0, save_fast_writer=0, tick_render_fps=0, ui_probe=0,
-                   render_cap_between_ticks=0, phase_profile=0, phase_extra="", phase_callers="",
-                   ui_power_cache=0, tooltip_cache=0, tooltip_cache_ms=250, fleet_upgrade_cache=0, cursor_path_cache=0,
-                   latest_design_cache=0, design_upkeep_once=0):
+# What write_perf_ini writes for a key the caller does not name: everything off, so a script measures only what it asks
+# for. Keys that are not listed here (newer options) are left out of the file, i.e. at the plugin's default.
+INI_OFF = {"frame_smoothing": -1, "opinion_cache": 0, "rule_cache": 0, "fleet_manager_cache": 0,
+           "fleet_manager_reinforce_ms": 0, "ui_power_cache": 0, "fleet_upgrade_cache": 0, "cursor_path_cache": 0,
+           "latest_design_cache": 0, "design_upkeep_once": 0, "tooltip_cache": 0, "tooltip_cache_ms": 250, "flag_simd": 0,
+           "flag_expiry_skip": 0, "profile": 0, "rule_profile": 0, "modifier_flush": 0, "modifier_flush_max": 32,
+           "ship_parallel_chunk": 0, "scope_profile": 0, "alloc_cache": 0, "alloc_cache_mb": 8, "combat_no_copy": 0,
+           "colony_monthly_batch": 0, "pop_jobs_single_pass": 0, "pop_faction_batch": 0, "pop_jobs_node_batch": 0,
+           "pop_jobs_flush_first": 0, "node_trace": 0, "modifier_cascade_gate": 0, "ai_parallel_lpt": 0,
+           "ai_weight_cache": 0, "ai_nested_inline": 0, "save_fast_format": 0, "save_fast_writer": 0, "tick_render_fps": 0,
+           "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
+
+
+def plugin_defaults():
+    """The plugin's default settings, read from plugin\\defaults\\stellaris_perf.ini of the repository: key -> text."""
+    out = {}
+    with open(os.path.join(REPO, "plugin", "defaults", "stellaris_perf.ini"), encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and line[0] not in "#;[" and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def write_perf_ini(**settings):
+    """Writes config\\stellaris_perf.ini of the plugin folder: INI_OFF with `settings` over it (any key of the plugin)."""
+    values = dict(INI_OFF)
+    values.update(settings)
     os.makedirs(os.path.dirname(PERF_INI), exist_ok=True)
-    with open(PERF_INI, "w") as f:
-        f.write("[perf]\n"
-                f"frame_smoothing={frame_smoothing}\n"
-                f"opinion_cache={opinion_cache}\n"
-                f"rule_cache={rule_cache}\n"
-                f"fleet_manager_cache={fleet_manager_cache}\n"
-                f"fleet_manager_reinforce_ms={fleet_manager_reinforce_ms}\n"
-                f"ui_power_cache={ui_power_cache}\n"
-                f"fleet_upgrade_cache={fleet_upgrade_cache}\n"
-                f"cursor_path_cache={cursor_path_cache}\n"
-                f"latest_design_cache={latest_design_cache}\n"
-                f"design_upkeep_once={design_upkeep_once}\n"
-                f"tooltip_cache={tooltip_cache}\n"
-                f"tooltip_cache_ms={tooltip_cache_ms}\n"
-                f"flag_simd={flag_simd}\n"
-                f"flag_expiry_skip={flag_expiry_skip}\n"
-                f"profile={profile}\n"
-                f"rule_profile={rule_profile}\n"
-                f"modifier_flush={modifier_flush}\n"
-                f"modifier_flush_max={modifier_flush_max}\n"
-                f"fleet_parallel_grain1={fleet_parallel_grain1}\n"
-                f"scope_profile={scope_profile}\n"
-                f"alloc_cache={alloc_cache}\n"
-                f"alloc_cache_mb={alloc_cache_mb}\n"
-                f"combat_no_copy={combat_no_copy}\n"
-                f"colony_monthly_batch={colony_monthly_batch}\n"
-                f"pop_jobs_single_pass={pop_jobs_single_pass}\n"
-                f"pop_faction_batch={pop_faction_batch}\n"
-                f"pop_jobs_node_batch={pop_jobs_node_batch}\n"
-                f"pop_jobs_flush_first={pop_jobs_flush_first}\n"
-                f"node_trace={node_trace}\n"
-                f"modifier_cascade_gate={modifier_cascade_gate}\n"
-                f"ai_parallel_lpt={ai_parallel_lpt}\n"
-                f"ai_weight_cache={ai_weight_cache}\n"
-                f"ai_nested_inline={ai_nested_inline}\n"
-                f"save_fast_format={save_fast_format}\n"
-                f"save_fast_writer={save_fast_writer}\n"
-                f"tick_render_fps={tick_render_fps}\n"
-                f"ui_probe={ui_probe}\n"
-                f"render_cap_between_ticks={render_cap_between_ticks}\n"
-                f"phase_profile={phase_profile}\n"
-                f"phase_extra={phase_extra}\n"
-                f"phase_callers={phase_callers}\n")
+    tmp = PERF_INI + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("[perf]\n" + "".join(f"{k}={v}\n" for k, v in values.items()))
+    os.replace(tmp, PERF_INI)
