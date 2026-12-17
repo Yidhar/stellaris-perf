@@ -1,4 +1,5 @@
 #include "perf_phase.hpp"
+#include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
 #include "perf_startup.hpp"
 #include "perf_shared.hpp"
@@ -35,10 +36,13 @@ struct DayRec {
     uint64_t wall;       // cycles from the start of the day's first tick to the start of the next day's first tick
     uint64_t ph[kAll];   // exclusive cycles per phase
     uint32_t calls[kAll];  // phase entries (render_in_tick / render_between: frames drawn; gui: frame function iterations)
+    uint64_t walks[kWalkCount];
 };
 
 std::atomic<bool> g_on{ false };
 std::atomic<bool> g_installed{ false };
+bool g_ship_clock, g_tree_clock;
+std::atomic<uint64_t> g_tree_cycles{0}, g_tree_roots{0};
 double g_tsc_per_sec = 0;
 uintptr_t g_base = 0;
 
@@ -58,6 +62,7 @@ uint64_t g_acc[kAll];        // the current day, phases between ticks
 uint64_t g_tick_acc[kAll];   // the tick in progress (attributed to a day when it ends)
 uint32_t g_calls[kAll], g_tick_calls[kAll];
 uint64_t g_tick_t0 = 0;
+uint64_t g_walks[kWalkCount], g_tick_walks[kWalkCount];
 uint32_t g_cur_day = 0xFFFFFFFF;
 uint16_t g_cur_doy = 0, g_cur_ticks = 0;
 uint64_t g_day_t0 = 0;
@@ -132,6 +137,7 @@ void StartDay(uint32_t day, uint16_t doy, uint64_t t0) {
     g_day_t0 = t0;
     memset(g_acc, 0, sizeof g_acc);
     memset(g_calls, 0, sizeof g_calls);
+    memset(g_walks, 0, sizeof g_walks);
 }
 
 void FinishDay(uint64_t t_end) {
@@ -145,8 +151,10 @@ void FinishDay(uint64_t t_end) {
     r.doy = g_cur_doy;
     r.ticks = g_cur_ticks;
     r.wall = t_end - g_day_t0;
+    if (frame_wait::enabled.load(std::memory_order_relaxed)) frame_wait::Day(g_day_t0, t_end, r.day, r.ticks);
     memcpy(r.ph, g_acc, sizeof r.ph);
     memcpy(r.calls, g_calls, sizeof r.calls);
+    memcpy(r.walks, g_walks, sizeof r.walks);
     g_ndays.store(n + 1, std::memory_order_release);
 }
 
@@ -182,6 +190,7 @@ uint64_t SessionUpdateDetour(void* session) {
 template <int P>
 uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
+    const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
     if constexpr (P == kApp) startup::OnAppUpdate();  // the game start is over (perf_startup.hpp)
     SharedStats* shared = nullptr;
     if constexpr (P == kSave) {  // the save's window, for a sampling profiler outside the game (perf_shared.hpp)
@@ -211,6 +220,7 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
         r = g_orig[P](a, b, c, d, e, f, g, h);
         Exit(opened);
     }
+    if constexpr (P == kGui2) EndWalk(kInputWalk, input_start);
     if constexpr (P == kSave) {
         if (shared) InterlockedExchange((volatile LONG*)&shared->save_active, 0);
     }
@@ -232,6 +242,43 @@ struct Target {
     const char* name;
     void* detour;
 };
+
+// Unlike the generic phase_extra wrapper the ship method must forward two floats.
+// The tree calls itself for children: time only the root of each traversal.
+using ShipFn = void (*)(void*, float, float, const void*);
+using TreeFn = void (*)(void*, const void*, void*, const void*, void*, void*, void*);
+ShipFn g_ship_update;
+TreeFn g_tree_update;
+thread_local int t_tree_depth = 0;
+
+void ShipUpdate(void* self, float a, float b, const void* system) {
+    const uint64_t start = BeginWalk();
+    g_ship_update(self, a, b, system);
+    EndWalk(kShipWalk, start);
+}
+
+void TreeUpdate(void* self, const void* matrix, void* obj, const void* clip, void* regular, void* front, void* back) {
+    const uint64_t start = t_tree_depth++ == 0 ? BeginWalk() : 0;
+    g_tree_update(self, matrix, obj, clip, regular, front, back);
+    --t_tree_depth;
+    EndWalk(kTreeWalk, start);
+}
+
+bool PrepareClock(uintptr_t rva, const char* prefix, void* wrapper, void** orig) {
+    auto* p = reinterpret_cast<uint8_t*>(g_base + rva);
+    if (memcmp(p, prefix, 7) || MH_CreateHook(p, wrapper, orig) != MH_OK) {
+        Log("phase: inserted frame timer at 0x%llX unavailable (entry bytes or hook)", (unsigned long long)rva);
+        return false;
+    }
+    return true;
+}
+
+void ToggleClock(bool ready, uintptr_t rva, bool on) {
+    if (!ready) return;
+    auto* p = reinterpret_cast<void*>(g_base + rva);
+    const auto rc = on ? MH_EnableHook(p) : MH_DisableHook(p);
+    if (rc != MH_OK) Log("phase: cannot switch inserted frame timer at 0x%llX (%d)", (unsigned long long)rva, (int)rc);
+}
 const Target kTargets[] = {
     { kMicro, sdk::fn::CGameState_MicroUpdate, "CGameState::MicroUpdate", (void*)&Detour<kMicro> },
     { kDaily, sdk::fn::CGameState_DailyUpdate, "CGameState::DailyUpdate", (void*)&Detour<kDaily> },
@@ -316,6 +363,8 @@ bool Install(uintptr_t base) {
         }
         ++hooked;
     }
+    g_ship_clock = PrepareClock(sdk::fn::CShipGraphicsManager_Update, "\x48\x8b\xc4\x48\x89\x58\x08", (void*)&ShipUpdate, (void**)&g_ship_update);
+    g_tree_clock = PrepareClock(sdk::fn::CGuiGraphics_Render2dTree, "\x4d\x85\xc0\x0f\x84\x13\x04", (void*)&TreeUpdate, (void**)&g_tree_update);
     g_installed.store(hooked > 0);
     Log("phase: %d of %d entry points hooked", hooked, (int)(sizeof kTargets / sizeof kTargets[0]));
     {
@@ -332,6 +381,8 @@ bool Install(uintptr_t base) {
 
 void SetEnabled(bool on) {
     if (on == g_on.load()) return;
+    ToggleClock(g_ship_clock, sdk::fn::CShipGraphicsManager_Update, on);
+    ToggleClock(g_tree_clock, sdk::fn::CGuiGraphics_Render2dTree, on);
     if (on) g_ndays.store(0);  // a fresh table; the main thread resets its accumulators on its next tick
     g_started = false;
     g_on.store(on);
@@ -424,6 +475,22 @@ void SetCallers(const char* spec) {
     if (slot >= 0) Log("phase_callers: recording the call sites of %s", NameOf(slot));
 }
 
+uint64_t BeginWalk() {
+    return g_on.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_tid && g_in_render ? __rdtsc() : 0;
+}
+
+void EndWalk(WalkPart part, uint64_t start) {
+    if (!start) return;
+    const auto elapsed = __rdtsc() - start;
+    (g_in_tick ? g_tick_walks : g_walks)[part] += elapsed;
+    if (part == kTreeWalk) {
+        g_tree_cycles.fetch_add(elapsed, std::memory_order_relaxed);
+        g_tree_roots.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+int CurrentPhase(int up) { return up >= 0 && g_depth > up ? g_stack[g_depth - 1 - up].p : -1; }
+
 bool Enter(int p) {
     if (!g_on.load(std::memory_order_relaxed)) return false;
     const DWORD tid = GetCurrentThreadId();
@@ -440,6 +507,7 @@ bool Enter(int p) {
             g_started = true;
         }
         memset(g_tick_acc, 0, sizeof g_tick_acc);
+        memset(g_tick_walks, 0, sizeof g_tick_walks);
         memset(g_tick_calls, 0, sizeof g_tick_calls);
         ++g_in_tick;
     } else {
@@ -491,6 +559,7 @@ void OnTickEnd() {
         g_acc[i] += g_tick_acc[i];
         g_calls[i] += g_tick_calls[i];
     }
+    for (int i = 0; i < kWalkCount; ++i) g_walks[i] += g_tick_walks[i];
     ++g_cur_ticks;
 }
 
@@ -514,7 +583,13 @@ void WriteJson() {
         for (int k = 0; k < cols; ++k) fprintf(f, ", %u", r.calls[k]);
         fputs("]", f);
     }
-    fputs("\n]", f);
+    fputs("\n],\n\"inserted_walks\": [", f);
+    for (uint32_t i = 0; i < n; ++i) {
+        const DayRec& r = g_days[i];
+        fprintf(f, "%s[%u,%llu,%llu,%llu]", i ? "," : "", r.day, (unsigned long long)r.walks[kShipWalk],
+                (unsigned long long)r.walks[kInputWalk], (unsigned long long)r.walks[kTreeWalk]);
+    }
+    fputs("]", f);
     const int slot = g_caller_slot.load();
     if (slot >= 0) {
         fprintf(f, ",\n\"callers\": {\"of\": \"%s\", \"overflow\": %u", NameOf(slot), g_site_overflow.load());
@@ -562,7 +637,8 @@ std::string Summary() {
         snprintf(s, sizeof s, "%d days wall %.1f ms (tick %.1f, render %.1f, ui %.1f)", cnt[b], wall[b] * k, tick[b] * k, render[b] * k, ui[b] * k);
         return std::string(s);
     };
-    snprintf(buf, sizeof buf, "phase_profile=on days=%u extra=%d normal: %s | month start: %s", n, g_nextra.load(), part(0).c_str(), part(1).c_str());
+    snprintf(buf, sizeof buf, "phase_profile=on days=%u extra=%d tree_roots=%llu tree_ms=%.2f normal: %s | month start: %s",
+             n, g_nextra.load(), g_tree_roots.load(), ms * g_tree_cycles.load(), part(0).c_str(), part(1).c_str());
     return std::string(buf);
 }
 

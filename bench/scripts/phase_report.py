@@ -35,6 +35,9 @@ def main():
     names = J["names"]
     ms = 1000.0 / J["tsc_per_sec"]
     days = J["days"]
+    # Same order as days; dates can recur on reloading a save.
+    walks = J.get("inserted_walks", [])
+    by_row = {id(d): w for d, w in zip(days, walks) if d[0] == w[0]}
     if a.last:
         days = days[-a.last:]
     if J.get("dropped"):
@@ -70,6 +73,12 @@ def main():
                 extra = f"   {c:7.1f} calls/day, {ph[m] / c * 1000:7.0f} us each" if c else ""
                 print(f"    {m:<16} {ph[m]:8.1f} ms/day {100 * ph[m] / mean_wall:5.1f}%{extra}")
         print(f"  {'unaccounted':<16} {mean_wall - acc:8.1f} ms/day {100 * (mean_wall - acc) / mean_wall:5.1f}%  (main loop outside the frame function, waits between ticks)")
+        inserted = sum(calls[m] or 0 for m in RENDER)
+        if inserted and all(id(d) in by_row for d in rows):
+            print("  within inserted frames (already included in render):")
+            for i, label in enumerate(("ship graphics", "GUI input", "2D tree"), 1):
+                t = sum(by_row[id(d)][i] for d in rows) * ms / n
+                print(f"    {label:<14} {t:8.2f} ms/day, {t / inserted:6.3f} ms/inserted frame")
     if "callers" in J:
         c = J["callers"]
         print(f"\n== call sites of {c['of']} (phase_callers), totals over the whole recording; sites given as RVAs of the return address"

@@ -170,6 +170,216 @@ At speed 3 in 2200, 27.8 fps became 52.0 without a measurable change in ms/day. 
 but cost about 41% more time per day than A. Higher rates and following the display (`-1`) are opt-in.
 Use `render_rate=0` to prioritize simulation speed.
 
+## 2D tree prefetch (Stellaris 4.6.2)
+
+At speed 5, `render_rate=60`, smoothing on and both extra caps off, 7,161 of 32,189 main-thread samples in
+85 seconds on `b46_2350` were inside an inserted frame. Of these, 14.2% went to 2D list submission, 12.5% to
+ship graphics, 9.9% to map icons, 9.6% to GUI input and 9.4% to walking the 2D tree. The last one follows
+sibling links across separately allocated objects. Two other prefetch trials (ship discovery and GUI controls)
+did not reduce the times of those paths and were removed.
+
+`frame_tree_prefetch` hints the addresses visited 24 positions ahead in the previous inserted frame. The game
+still visits the current nodes in its own order and computes the visibility, clip and draw list. In audit mode,
+with a 38-ship fleet selected and a system tooltip visible across the month change, 314,216 of 6,730,014
+comparable positions changed address. These are changed predictions, not wrong answers: no previous node
+is read through or used as a result.
+
+Off vs on at speed 5 and 60 Hz, same session per run, windows of 30 days in 2350, 60 in 2200, 10 in the sustained
+battle. No mods except the stress mod for the battle. Alternating ABBA and BAAB groups, with a second 2350 run
+starting with the opposite order. Other CPU work used about 13–14 logical cores. No frame trace or stack sampler
+during timing. Each cell pools Present intervals within windows. Day timing uses total elapsed time / days
+advanced. Insertions are timed over complete interior days by `phase_profile`. Tree/insert includes both GUI
+layers and only the outermost call of each recursive walk. Times in ms.
+
+| Save | Setting | Tree/insert | Inserts/s | ms/insert | Inserted/day | ms/day | fps | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| b46_2350 | off | 0.613 | 35.90 | 7.94 | 135.47 | 471.10 | 38.65 | 24.04 | 31.18 | 71.28 |
+| b46_2350 | on | 0.321 | 36.20 | 7.64 | 128.25 | 460.42 | 39.20 | 23.76 | 30.87 | 66.25 |
+| base_2200 | off | 0.548 | 39.42 | 4.94 | 18.92 | 97.07 | 47.75 | 20.65 | 22.31 | 31.20 |
+| base_2200 | on | 0.261 | 41.33 | 4.58 | 17.92 | 94.81 | 48.72 | 20.35 | 21.87 | 24.76 |
+| stress46_s | off | 0.677 | 26.86 | 9.20 | 316.60 | 1222.60 | 27.35 | 29.36 | 75.25 | 158.62 |
+| stress46_s | on | 0.364 | 28.56 | 8.73 | 316.90 | 1193.69 | 29.00 | 28.50 | 63.70 | 152.64 |
+
+On minus off, means of within-group differences with approximate 95% Student t intervals over four-window groups.
+The windows, not individual frames or days, are the units used to form a group.
+
+| Save | Groups | Tree/insert | ms/insert | Inserted/day | ms/day | fps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| b46_2350 | 12 | -0.292 [-0.300, -0.283] | -0.296 [-0.589, -0.003] | -7.22 [-13.18, -1.26] | -10.68 [-24.88, +3.52] | +0.55 [+0.13, +0.98] |
+| base_2200 | 4 | -0.286 [-0.321, -0.251] | -0.362 [-0.761, +0.037] | -1.00 [-4.31, +2.32] | -2.26 [-15.13, +10.60] | +0.93 [-0.88, +2.73] |
+| stress46_s | 4 | -0.311 [-0.335, -0.287] | -0.437 [-0.684, -0.190] | +0.30 [-25.60, +26.19] | -28.90 [-110.30, +52.50] | +1.38 [-1.34, +4.11] |
+
+In 2350, the two runs separately saved 9.54 and 4.91 ms/day in inserted frames; the full day's estimates were
+10.72 and 10.63 ms shorter. The pooled reduction in time spent in inserted frames is clearer than the change in
+whole-day throughput: the latter interval includes zero. P95 and P99 did not show a clear regression; the
+within-group differences were -0.35 ms [-0.93, +0.24] and -1.21 ms [-9.27, +6.85]. In the battle, cheaper
+insertions came more often, with no net saving in inserted time per day. These measurements do not justify
+raising the refresh timer.
+
+**Default: on.** The tree walk itself took roughly half as long across the three saves.
+The main-thread probe only issues memory hints. It never reads data through a predicted address.
+The plugin checks the loop bytes and visibility call against the SDK before installing it.
+
+## Waiting and inserted frames (Stellaris 4.6.2)
+
+`b46_2350`, speed 5, no mods, 60 Hz timer, smoothing on, no extra caps, tree prefetch off.
+Two runs of 209 complete days. The second run paired every inserted frame with one DXGI Present
+using QPC timestamps (3,671 matches in 103.47 s). The rest were ordinary frames. The first run
+had 3,693 inserted frames in 105.43 s. Other processes used about 13–14 logical cores.
+
+| Where the game drew (second run) | Count | Frames/s | ms/frame | ms/day |
+|---|---:|---:|---:|---:|
+| Between tick phases | 106 | 1.02 | 8.44 | 4.28 |
+| Micro update, serial | 717 | 6.93 | 7.99 | 27.40 |
+| Daily update, serial | 1,258 | 12.16 | 7.88 | 47.43 |
+| Monthly update, serial | 147 | 1.42 | 8.13 | 5.72 |
+| Between ticks (session and GUI) | 199 | 1.92 | 7.83 | 7.46 |
+| After a chunk, ships | 714 | 6.90 | 9.29 | 31.75 |
+| After a chunk, countries | 116 | 1.12 | 9.84 | 5.46 |
+| After a chunk, other | 220 | 2.13 | 8.53 | 8.98 |
+| AI steal / join loop | 140 | 1.35 | 8.53 | 5.71 |
+| Ship steal / join loop | 0 | 0 | — | 0 |
+| Other steal / join loops | 54 | 0.52 | 7.91 | 2.04 |
+
+A chunk boundary is not a wait. The shared callback is called before claiming the next range.
+The main thread still took an average of 4.48 countries per AI phase. After the last country
+started on any thread and the main thread finished its own countries, 19.72 ms/day remained
+until the last worker finished. Insertions already overlapped 8.82 ms/day of that tail. This
+is concurrent time, not a measured saving against a run without rendering.
+
+Successive polls at the same steal loop, excluding rendering, work callbacks and gaps above
+50 microseconds, accounted for 13.22 ms/day: AI 10.84, ships 0.13, others 2.24. Tightening
+the cutoff to 2 microseconds gives 13.13 ms/day. Blocking task joins in the simulation took
+another 22.00 ms/day but have no frame check. These are wall-time estimates, not CPU cycles
+guaranteed to be available. The longest observed ship poll burst was 0.25 ms.
+
+For each of 2,228 serial in-tick insertions, replay the measured Present gap plus the time from
+the end of that frame to the next observed polling interval. Keep the work and frame costs fixed,
+exclude intervening frames, and allow 25 ms (1.5 periods). Only 60 partial overlaps fit, **no
+whole frame**. Even granting all the partial overlaps would hide about 0.02 ms/day. This is a
+trace model, not a live test of a scheduler. Do not defer frames on this evidence.
+
+A further 24 windows of 18 days, six ABBA / BAAB groups with less background CPU work, varied only
+`frame_tree_prefetch` (both arms traced). Per inserted frame the tree itself took 0.488 vs 0.244 ms.
+Simulation (six phases) + inserted rendering averaged 307.41 vs 305.61 ms/day; the paired difference
+was -1.80 ms/day (approximate 95% t interval -55.07 to +51.47). Of 204 complete days per arm, replay
+found zero whole serial frames that fit with prefetch off and two with it on. Even granting partial
+overlaps, this projects only 0.15 and 0.19 ms/day respectively, not a measured scheduling gain.
+
+`frame_wait_profile=1` requires `phase_profile=1`. In the CSV, begin and end are TSC values.
+H gives TSC frequency, AI/ship/after-chunk refresh return sites and QPC frequency. D records
+day and tick count. F gives the frame return site, two callers (image-relative), parent phase
+plus one and QPC bounds. P gives a poll site, count and sums of gaps up to 2 and 10 microseconds;
+exclude serial sites. J is a blocking join with caller, initial state and phase plus one.
+A gives the main thread ID and country count; C gives each country's thread and index. A and C
+are published after the join; use timestamps, not file order. Check the log for dropped records.
+
+Keep wait profiling off by default. Of 5,329 serial insertions replayed across the two QPC runs,
+only two could fit entirely into a later wait within 25 ms. No frame-deferral switch is planned.
+The roughly 22 ms/day spent in blocking joins without a draw opportunity is a separate research item.
+
+## Inserted-frame queries: tried and removed (Stellaris 4.6.2)
+
+At speed 5 with `render_rate=60`, an earlier sample of the late save attributed 12.48% of inserted-frame
+time to ship graphics, 9.93% to map icons and 14.24% to 2D list submission. Ships still interpolate and
+update effects between simulation steps. System icons also rotate through updates by frame number. Drawing
+can change the font atlas and rotate graphics buffers. None of these passes can be skipped just because
+the game date, camera and mouse did not change.
+
+Three narrower call sites accounted for 88, 122 and 45 of 7,161 sampled stacks respectively (3.56% combined,
+including work that must still run). We tested the following shortcuts. These names identify the test
+build only; none is a current setting:
+
+- `frame_ship_cull`: reject ships whose current origin cannot match the current system when looking for
+  new graphics objects. Existing objects still update.
+- `frame_mega_position`: resolve no planet for a megastructure type that needs neither the planet's
+  position nor its scale. Still compute the current coordinates and run the type-specific adjustment.
+- `frame_glyph_hint`: under the existing atlas lock, recheck a slot from this frame against the current
+  bucket, font, character and preceding key. No cached pointer, texture or draw command.
+
+All three off vs all three on. Same session per save, speed 5, 60 Hz timer, `frame_tree_prefetch=1`,
+no extra cap, original camera, no image capture or stack sampling during timing. No mods except the
+stress mod in the last save. Six adjacent pairs per save, three in each order, interleaved with single-setting
+contrasts. Windows of 30, 60 and 10 days respectively. Other work used about 3.9 / 4.7 / 3.7 logical cores respectively.
+Times in ms; fps and percentiles pool Present intervals within windows. Full ms/day is wall time over days
+advanced. Inserted time and the six exclusive simulation phases use complete interior days only.
+For example, the stress test uses 54 interior days vs 60 elapsed per arm; one average is not a subset of the other.
+
+| Save | Three settings | Inserts/s | ms/insert | Inserted/day | Sim/day | Sim + inserted/day | ms/day | fps | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| b46_2350 | off | 39.65 | 6.010 | 78.44 | 215.90 | 294.34 | 328.34 | 42.23 | 22.10 | 27.72 | 65.02 |
+| b46_2350 | on | 39.51 | 5.937 | 75.44 | 214.77 | 290.21 | 320.39 | 41.96 | 22.15 | 27.76 | 62.87 |
+| base_2200 | off | 41.86 | 3.521 | 10.11 | 45.08 | 55.19 | 68.64 | 51.03 | 19.25 | 20.72 | 31.61 |
+| base_2200 | on | 42.47 | 3.581 | 10.61 | 44.57 | 55.19 | 69.73 | 51.19 | 19.29 | 21.12 | 28.13 |
+| stress46_s | off | 32.03 | 6.531 | 161.83 | 570.35 | 732.18 | 731.38 | 34.23 | 23.56 | 50.66 | 111.58 |
+| stress46_s | on | 32.69 | 6.456 | 170.49 | 596.93 | 767.42 | 771.98 | 34.76 | 23.38 | 54.72 | 102.95 |
+
+On minus off: mean paired window differences with approximate 95% Student t intervals. A mean of window
+percentiles need not match the pooled percentile above.
+
+| Save | Inserts/s | ms/insert | Inserted/day | Sim/day | Sim + inserted/day | ms/day |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| b46_2350 | -0.11 [-1.90, +1.69] | -0.090 [-0.924, +0.743] | -3.00 [-10.68, +4.68] | -1.13 [-14.64, +12.38] | -4.13 [-17.41, +9.14] | -7.95 [-25.91, +10.01] |
+| base_2200 | +0.54 [-1.47, +2.55] | +0.041 [-0.134, +0.216] | +0.50 [-0.77, +1.78] | -0.51 [-3.18, +2.16] | -0.00 [-3.67, +3.66] | +1.09 [-4.78, +6.96] |
+| stress46_s | +0.60 [-0.03, +1.23] | -0.047 [-0.513, +0.418] | +8.66 [-29.60, +46.93] | +26.58 [-84.24, +137.40] | +35.24 [-111.32, +181.81] | +40.59 [-108.89, +190.08] |
+
+| Save | fps | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: | ---: |
+| b46_2350 | -0.25 [-1.51, +1.01] | +0.06 [-0.26, +0.38] | -0.18 [-2.21, +1.85] | -0.27 [-16.90, +16.36] |
+| base_2200 | +0.20 [-0.81, +1.21] | +0.06 [-0.13, +0.25] | +0.15 [-0.52, +0.82] | -2.07 [-7.04, +2.90] |
+| stress46_s | +0.23 [-0.76, +1.22] | -0.44 [-1.68, +0.80] | +1.60 [-5.00, +8.19] | -1.49 [-12.51, +9.53] |
+
+For individual switches, two complete eight-setting blocks inside the same 24 windows per save, in reverse
+order of one another. Eight pairs per switch, holding the other two fixed. First column after the save:
+time inside the ship graphics update, not the whole frame. The remaining columns measure the entire insertion.
+
+| Save | Ship graphics per insert (ship switch) | ms/insert (ship) | ms/insert (mega) | ms/insert (glyph) |
+| --- | ---: | ---: | ---: | ---: |
+| b46_2350 | +0.133 [+0.054, +0.213] | +0.248 [-0.394, +0.890] | -0.439 [-1.238, +0.360] | +0.096 [-0.407, +0.598] |
+| base_2200 | +0.045 [+0.022, +0.069] | +0.106 [-0.130, +0.342] | +0.022 [-0.052, +0.097] | +0.009 [-0.227, +0.245] |
+| stress46_s | +0.147 [+0.086, +0.209] | +0.284 [-0.469, +1.037] | -0.230 [-0.759, +0.299] | +0.214 [-0.414, +0.842] |
+
+Separate verification windows crossed month starts with the original system camera. Additional checks used
+a selected fleet, system hover and a fleet in combat. In total, 26,444,240 ship decisions, 1,525,361 three-float
+coordinates and 4,101,651 glyph pointers were compared with the engine, with no discrepancies observed.
+Game back-buffer thumbnails with the shortcuts off and on showed moving fleet markers, changing combat
+effects and icon highlights responding to hover. These sparse samples cannot exclude brief flicker.
+
+In 2350, the point estimate for inserted rendering was 3.00 ms/day lower with all three settings on,
+but its interval includes zero, as do those for full ms/day and fps. At the narrower ship timer, changing
+only the ship switch **increased** time in all three saves. In the late save 98.2% of the ship checks
+could reject early, 87.8% of the megastructure queries could omit the planet and 78.3% of the glyph
+hints hit. A high hit rate did not translate into a saving: the engine already rejected most ships
+early, and the extra checks still had to scan objects and read their coordinates. Neither of the other
+switches showed a reliable improvement in cost per insertion. All three experiments and their dedicated
+SDK rules were removed. These results do not support increasing the refresh timer.
+
+## Script errors and the old stress workload (Stellaris 4.6.2)
+
+Separate observations, **not a speed comparison**. Loaded b46_2350 at speed 5 with either the old sustained
+stress mod or the 24-descriptor playset. A temporary observer counted script diagnostics from the first
+simulation tick, the in-memory scope dumps in CContextTrigger, and calls to the log file's byte sink. Excluding
+the two partial days left 181 days per run. One failed switch can also report an undefined target; one
+message can span many lines. Writes below are for the invalid switches only.
+
+| Workload | Script messages/day | Invalid switches/day | Switch messages written / attempted | Writer appends/switch |
+| --- | ---: | ---: | ---: | ---: |
+| Old stress mod | 5,382.97 | 2,281.08 | 376 / 412,875 | 3,205.5 |
+| 24 descriptors | 2,497.94 | 2,392.94 | 433,099 / 433,122 | 53.1 |
+
+The old mod's ship loop accounted for 411,135 failed switches. The game serialized a scope of 9,380 to
+14,281 bytes each time. Bounded formatting failed, the logger received the literal format string, and only
+one copy reached the byte sink. Counting visible errors alone pointed at buildings instead. In the other run,
+433,104 switches came from the owner checks on lines 40 and 96 of `!!!_ag_origin_decision.txt`; random state
+in the serialized scopes made nearly every message different.
+
+The generator now switches scope **after** resolving the guarded dynamic key. On the same starting save,
+the regenerated default and sustained workloads ran for 124 and 94 days respectively without a runtime
+diagnostic from the stress scripts. Earlier stress results above describe the old workload. The optional
+`--script_errors` event reproduced 123 and 2,400 failed switches per active day, on the main thread.
+It does not reproduce the thread distribution of decision checks. No diagnostic suppression or engine-side
+optimization was added.
+
 ## The GUI caches (`ui_power_cache`, `fleet_upgrade_cache`, `cursor_path_cache`, `tooltip_cache`)
 
 Stellaris 4.5.4, the `fmbase` save (year 2343), no mods, 1280x720 window. The player's largest fleet (139 destroyers) is

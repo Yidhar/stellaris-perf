@@ -171,6 +171,8 @@ struct Settings {
     bool save_fast_writer = true;
     // In-game display timer, not a change to the saved graphics settings. -1 = refreshRate, 0 = engine.
     int render_rate = 60;
+    // Inserted frames: memory hints only. 0 = off, 1 = prefetch, 2 = also audit the predictions.
+    int frame_tree_prefetch = 1;
     // Optional extra cap for frames drawn in the middle of a tick (frame smoothing); 0 = no extra cap.
     int tick_render_fps = 0;
     // Logs how often the engine's frame function runs against the ticks (perf_ui.hpp); measurement only
@@ -180,6 +182,7 @@ struct Settings {
     // Per-game-day timing of the engine's phases by kind of day, written to logs\stellaris_perf_phases.json
     // (perf_phase.hpp; bench\scripts\phase_report.py prints it); measurement only
     bool phase_profile = false;
+    bool frame_wait_profile = false; // with phase_profile: frame callers, idle polling, blocking joins and AI timelines
     // Extra functions timed by phase_profile: "0xRVA[=name], ..." (perf_phase.hpp)
     std::string phase_extra;
     // Record the call sites of one timed function: "0xRVA" (perf_phase.hpp)
@@ -200,6 +203,7 @@ void Apply(const Settings& s);
 std::string StatsLine();
 // Refreshes the slower counters in the shared statistics (perf_shared.hpp).
 void Publish();
+bool OnTickThread();
 // Runs the modifier manager's flush (CModifierNodeManager::Update: every dirty node rebuilt, in parallel) on the
 // manager last seen by its hook; false when none was seen yet. *had_invalid = the manager had dirty nodes registered.
 bool FlushModifierNodes(bool* had_invalid);

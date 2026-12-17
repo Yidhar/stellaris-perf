@@ -51,6 +51,11 @@ void SetCallers(const char* spec);
 // value back. Inside RenderFrame every phase is swallowed, so all of it counts as rendering. p is a Phase or
 // kCount + an extra slot.
 bool Enter(int p);
+int CurrentPhase(int up = 0);  // on the tick thread; 1 requests the parent
+// Inclusive costs within RenderFrame, reported separately, not subtracted from rendering.
+enum WalkPart { kShipWalk, kInputWalk, kTreeWalk, kWalkCount };
+uint64_t BeginWalk();
+void EndWalk(WalkPart part, uint64_t start);
 void Exit(bool opened);
 // The GUI context of the calling thread: how deep it is inside the per-frame GUI updates (the in-game idler's update
 // and the GUI framework's, hooked here whether or not the profile is on), 0 everywhere else and inside a simulation

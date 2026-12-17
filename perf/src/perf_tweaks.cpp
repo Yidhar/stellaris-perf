@@ -15,6 +15,8 @@
 #include "perf_save.hpp"
 #include "perf_writer.hpp"
 #include "perf_render.hpp"
+#include "perf_frame_walks.hpp"
+#include "perf_frame_wait.hpp"
 #include "perf_ui.hpp"
 #include "perf_tooltip.hpp"
 #include "perf_gui.hpp"
@@ -1627,6 +1629,8 @@ bool Install(uintptr_t base) {
         save::Install(base);
         writer::Install(base);
         render::Install(base);
+        walks::Install(base);
+        frame_wait::Install(base);
         ui::Install(base);
         phase::Install(base);
     }
@@ -1658,6 +1662,7 @@ void Uninstall() {
     for (int i = 0; i < 200 && (g_in_tick.load() != 0 || g_ticks_done.load() < done + 2); ++i) Sleep(10);
     for (int i = 0; i < 1000 && g_in_tick.load() != 0; ++i) Sleep(10);
     Sleep(500);
+    frame_wait::Shutdown();
     combat::ForceRestore();  // paused game: no tick came; the workers are idle
     startup::Uninstall();
     alloc::Shutdown();  // the cached blocks go back to the heap while the original free is still reachable
@@ -1672,6 +1677,7 @@ void Uninstall() {
 }
 
 uint64_t Generation() { return g_gen.load(std::memory_order_relaxed); }
+bool OnTickThread() { return GetCurrentThreadId() == g_main_tid.load(std::memory_order_relaxed); }
 
 void Apply(const Settings& s) {
     if (!g_base) return;
@@ -1725,10 +1731,12 @@ void Apply(const Settings& s) {
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
     render::SetRate(s.render_rate);
+    walks::Apply(s.frame_tree_prefetch);
     render::SetFps(s.tick_render_fps);
     ui::SetProbe(s.ui_probe);
     ui::SetCapAll(s.render_cap_between_ticks);
     phase::SetEnabled(s.phase_profile);
+    frame_wait::Apply(s.phase_profile && s.frame_wait_profile, g_ms_per_cycle);
     phase::SetExtra(s.phase_extra.c_str());
     phase::SetCallers(s.phase_callers.c_str());
     if (s.scope_profile && !g_scope_profile.load()) {
@@ -1801,6 +1809,7 @@ bool SetUserSettings(const Settings& s) {
 }
 
 void Publish() {
+    frame_wait::Publish();
     static int publishes = 0;
     if (g_rule_mode.load() == 2) {
         RuleAdaptiveStep();  // dumps the profile itself after each decision
@@ -1922,7 +1931,8 @@ std::string StatsLine() {
         snprintf(head, sizeof(head), " || profile days=%.0f tick %.2f ms/day", days, g_tick_cycles.load() * k);
         prof = head + part("opinion", g_opinion_prof) + part("rule", g_rule_prof);
     }
-    return "frame_smoothing=" + std::to_string(smoothing) + " | " + one("opinion_cache", g_opinion_stats, g_opinion_on) +
+    return "frame_smoothing=" + std::to_string(smoothing) + " | " + walks::Stats(g_ms_per_cycle) +
+           one("opinion_cache", g_opinion_stats, g_opinion_on) +
            " | " + one("rule_cache", g_rule_stats, g_rule_on) +
            (g_rule_mode.load() == 2 ? " adaptive: " + std::to_string(g_rule_enabled_count.load()) + " rules cached, est. saving " +
                                           std::to_string((int)(g_rule_saving_ns_per_s.load() / 1e6)) + " ms/s CPU"

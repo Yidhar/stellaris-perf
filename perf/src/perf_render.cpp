@@ -1,4 +1,6 @@
 #include "perf_render.hpp"
+#include "perf_frame_walks.hpp"
+#include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_ui.hpp"
@@ -60,6 +62,7 @@ double AdjustMargin(const void* idler, double margin, int rate) {
 }
 
 bool NeededDetour(const void* idler, double margin) {
+    if (frame_wait::enabled.load(std::memory_order_relaxed)) frame_wait::Poll(_ReturnAddress());
     const int rate = g_rate.load(std::memory_order_relaxed);
     return g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
 }
@@ -139,7 +142,11 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
     }
     g_passed.fetch_add(1, std::memory_order_relaxed);
     const bool ph = phase::Enter(phase::kRenderTick);  // becomes render_between when no tick is running
+    const uint64_t sample = frame_wait::enabled.load(std::memory_order_relaxed) ? frame_wait::OpenFrame(_ReturnAddress()) : 0;
+    const auto start = walks::Begin();
     g_orig(a, b, c, d);
+    if (start) walks::End(start);
+    if (sample) frame_wait::CloseFrame(sample);
     phase::Exit(ph);
 }
 

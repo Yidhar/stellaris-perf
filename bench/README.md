@@ -99,6 +99,18 @@ python bench\stress_mod\gen_stress_mod.py --help                # every scale kn
 
 Remember to run `--disable` when you are done: with the mod enabled the game is far slower than normal.
 
+The generator defaults to `--script_errors 0`. The dynamic event-target checks still resolve the target and
+then switch to its owner, system or capital. Those switches must be nested: on 4.6 a suffix on
+`event_target:name_@this` can change the dynamic key instead. Regenerate older stress mods before using them
+as a clean workload. A warning about missing localization or icons on load is not a runtime script error.
+
+To include script diagnostics, add e.g. `--script_errors 2400` to the generator command. In single-player,
+starting at the player's first monthly pulse, the mod schedules 30 daily events per month. Each picks a
+random unowned planet and deliberately attempts the invalid `owner` switch N times (0–10,000). This requires
+an eligible planet and a human default empire. N counts attempts, not physical lines or even unique messages
+in `error.log`. This opt-in workload runs in an event, not in the worker threads that evaluate some mods'
+decisions. It consumes randomness and can produce large logs. Use a disposable benchmark save, not a campaign.
+
 A scene for measurements has to stay the same while they run. With the default knobs the arena's battle comes and goes
 (the fleets are topped up every 10 days and the player's side runs out of respawns after about 100 days), which hides
 any effect smaller than the battle's own swing. A sustained one:

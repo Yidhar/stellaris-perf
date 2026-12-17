@@ -1,4 +1,5 @@
 #include "perf_ai.hpp"
+#include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_shared.hpp"
@@ -198,6 +199,8 @@ uint64_t ParallelDetour(void* arr_, void* n_, void* c, void* d, uint64_t e, uint
     const uint64_t r = g_orig_parallel(arr_, n_, c, d, e, f, g, h);
     const uint64_t dt = __rdtsc() - t0;
     g_phase.store(false, std::memory_order_release);
+    if (frame_wait::enabled.load(std::memory_order_relaxed))
+        frame_wait::Countries(t0, t0 + dt, n, g_start, g_cost, g_tid);
     uint64_t sum = 0, mx = 0;
     for (int i = 0; i < n; ++i) {
         g_last_ptr[i] = arr[i];

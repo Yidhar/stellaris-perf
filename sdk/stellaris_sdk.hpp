@@ -13,6 +13,7 @@ inline constexpr uintptr_t kRvaEngineAlloc = 0x21ECDA0;
 namespace glob {
     inline constexpr uintptr_t CFleet_DailyUpdateSerial_LeaderBranch = 0xD7F351;  // CFleet_DailyUpdateSerial_LeaderBranch  score=anchor live=anchor
     inline constexpr uintptr_t CGameState_ShipArray = 0x2A357F8;  // CGameState_ShipArray  score=anchor live=anchor
+    inline constexpr uintptr_t CGuiGraphics_VisitNode = 0x1DCBD00;  // CGuiGraphics_VisitNode  score=anchor live=anchor
     inline constexpr uintptr_t CModifier_Definitions = 0x2A42D50;  // CModifier::_Definitions  score=anchor live=anchor
     inline constexpr uintptr_t CRandom_Forbidden = 0x2A42688;  // CRandom_Forbidden  score=anchor live=anchor
     inline constexpr uintptr_t CRandom_HistoryEnabled = 0x339B062;  // CRandom_HistoryEnabled  score=anchor live=anchor
@@ -66,6 +67,7 @@ namespace rt {
     inline constexpr std::ptrdiff_t CGameIdler_gui = 0xF0;
     inline constexpr std::ptrdiff_t CGameIdler_input = 0xF8;
     inline constexpr std::ptrdiff_t CGameState_date_hours = 0xC0;
+    inline constexpr std::ptrdiff_t CGraphicalObject_first_child = 0x80;
     inline constexpr std::ptrdiff_t CGraphics_last_present = 0xD8;
     inline constexpr std::ptrdiff_t CGraphics_settings = 0x70;
     inline constexpr std::ptrdiff_t CGui_hovered_object = 0x180;
@@ -111,6 +113,9 @@ namespace rt {
     inline constexpr std::ptrdiff_t CPdxIntegerFlags_ids = 0x10;
     inline constexpr std::ptrdiff_t CPdxParallelForDescriptor_chunk = 0x18;
     inline constexpr std::ptrdiff_t CPdxParallelForDescriptor_tasks = 0x14;
+    inline constexpr std::ptrdiff_t CPdxTaskHandle_task = 0x10;
+    inline constexpr std::ptrdiff_t CPdxTask_first_terminal = 0x2;
+    inline constexpr std::ptrdiff_t CPdxTask_state = 0x4C;
     inline constexpr std::ptrdiff_t CPopFaction_approval = 0x58;
     inline constexpr std::ptrdiff_t CPopFaction_support = 0x48;
     inline constexpr std::ptrdiff_t CRandomLog_config = 0x38;
@@ -176,6 +181,7 @@ namespace vt {
     inline constexpr int CFile_WriteCStr = 6;
     inline constexpr int CFile_WriteData = 9;
     inline constexpr int CGameIdler_BuildToolTip = 32;
+    inline constexpr int CGraphicalObject_visible = 15;
     inline constexpr int CGuiObject_GetToolTipHandler = 70;
     inline constexpr int CInput_GetMousePosition = 25;
     inline constexpr int CModifierNodeCalc_Call = 2;
@@ -221,6 +227,7 @@ namespace fn {
     inline constexpr uintptr_t CGameState_RenderFrame = 0x2E8420;
     inline constexpr uintptr_t CGameState_UpdateShipParallel = 0x2EF450;
     inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FFD60;
+    inline constexpr uintptr_t CGuiGraphics_Render2dTree = 0x1DCBCA0;
     inline constexpr uintptr_t CHasFlagTrigger_ActualEvaluate = 0x1B108C0;
     inline constexpr uintptr_t CInGameIdler_IsRenderNeeded = 0xA44970;
     inline constexpr uintptr_t CInGameIdler_SaveGame = 0xA43E20;
@@ -247,6 +254,7 @@ namespace fn {
     inline constexpr uintptr_t CPdxIntegerFlags_UpdateFlags = 0x1C3FE00;
     inline constexpr uintptr_t CPdxModifier_TryReadMember = 0x2D4990;
     inline constexpr uintptr_t CPdxParallelForDescriptor_Ctor = 0x1D13A90;
+    inline constexpr uintptr_t CPdxTask_Wait = 0x171E40;
     inline constexpr uintptr_t CPlanet_CalculateModifier = 0xF2D0D0;
     inline constexpr uintptr_t CPopFaction_UpdateSupportAndApproval = 0x760F70;
     inline constexpr uintptr_t CRT_operator_delete = 0x1D2CD10;
@@ -262,6 +270,7 @@ namespace fn {
     inline constexpr uintptr_t CScriptedRule_Evaluate = 0x6293F0;
     inline constexpr uintptr_t CScriptedTrigger_ActualEvaluate = 0x1B02060;
     inline constexpr uintptr_t CSession_Update = 0x1C1BEB0;
+    inline constexpr uintptr_t CShipGraphicsManager_Update = 0x10B5E80;
     inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource = 0x84AD30;
     inline constexpr uintptr_t CShipUpdateParallelFunc_Run = 0x352980;
     inline constexpr uintptr_t CShipUpdateParallelFunc_RunRange = 0x352730;
@@ -307,12 +316,14 @@ namespace site {
     inline constexpr uintptr_t CFleetActionUpgradeButton_IsValid_CanAffordUpgrade = 0x16D6681;
     inline constexpr uintptr_t CGalacticObjectMapIcon_UpdateHoverIndicator_CalcCanMoveTo = 0x1797003;
     inline constexpr uintptr_t CGameState_IsRenderFrameNeeded_CheckRefresh = 0x2E83C5;
+    inline constexpr uintptr_t CGuiGraphics_Render2dTree_Visible = 0x1DCBD06;
     inline constexpr uintptr_t CInGameIdler_RenderInternal_CheckRefresh = 0xA3B194;
     inline constexpr uintptr_t CInGameIdler_UpdateCursor_CalcCanMoveTo = 0xA378E3;
     inline constexpr uintptr_t CLogger_FormatLine_NewlineReplace = 0x1D03738;
     inline constexpr uintptr_t CModifierNodeBase_Invalidate_AddInvalid = 0x2D408E;
     inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_GlobalMult = 0x84B261;
     inline constexpr uintptr_t CShipGrowthStageEconomicUnit_CalcUpkeepResource_PerResourceMult = 0x84B28B;
+    inline constexpr uintptr_t CShipUpdateParallelFunc_Poll = 0x352DB5;
     inline constexpr uintptr_t CTooltipManager_Update_BuildToolTip = 0x114C376;
     inline constexpr uintptr_t CTooltipManager_Update_GetHandler = 0x114C306;
     inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_0 = 0xF6F80E;
@@ -322,6 +333,8 @@ namespace site {
     inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_0 = 0xC487CB;
     inline constexpr uintptr_t NPlanetJobs_AssignPopsToJobs_NodeUpdate_1 = 0xC487D4;
     inline constexpr uintptr_t NPlanetJobs_UpdatePopJobs_ColonyNodeUpdate = 0xC37DDD;
+    inline constexpr uintptr_t ParallelFor_ChunkPoll = 0x2DB510;
+    inline constexpr uintptr_t UpdateAIParallel_Poll = 0xC9AB25;
 }  // namespace site
 
 namespace ent {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(StellarisPerf LANGUAGES C CXX)
+project(StellarisPerf LANGUAGES C CXX ASM_MASM)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,9 @@ add_library(stellaris_perf SHARED
     perf/src/perf_save.cpp
     perf/src/perf_writer.cpp
     perf/src/perf_render.cpp
+    perf/src/perf_frame_walks.cpp
+    perf/src/perf_frame_wait.cpp
+    perf/src/perf_walk_hints.asm
     perf/src/perf_ui.cpp
     perf/src/perf_tooltip.cpp
     perf/src/perf_gui.cpp
@@ -73,7 +76,7 @@ target_link_libraries(design_test PRIVATE minhook)
 foreach(target stellaris_perf stellaris_bench tooltip_test design_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
-        target_compile_options(${target} PRIVATE /utf-8)
+        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME ${target} PREFIX "")
 endforeach()

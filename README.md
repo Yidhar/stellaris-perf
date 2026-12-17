@@ -416,6 +416,15 @@ are off pass straight through to the engine.
   leave less main-thread time for simulation. This controls when ordinary and inserted frames are due, not
   the fps you will get. It does not write graphics settings or `settings.txt`.
 
+- **2D tree prefetch** (`frame_tree_prefetch`, default `1`). While inserting a frame on the main thread, the plugin uses
+  the previous walk's address order to ask the CPU for node memory 24 visits ahead. Only prefetch instructions
+  use these predictions. The game still follows the current links, checks visibility and clipping, and builds
+  and submits the draw list every frame. Moving a window or changing the list can waste a hint, not reuse a
+  previous answer. The first walk and the part beyond 65,536 visits run without hints. Mode `2` also counts how
+  often the address at a given position changed. It does not draw twice. The plugin checks the bytes of the
+  loop and visibility call at load time. In [three saves](bench/RESULTS.md#2d-tree-prefetch-stellaris-462)
+  the walk itself took about half as long, not the entire frame.
+
 ### Optional
 
 - **Extra cap inside ticks** (`tick_render_fps`, default `0`, off). With frame smoothing on, the engine can insert
@@ -455,6 +464,15 @@ within that day, so they are not the engine's exact behaviour and are off by def
   mode `2` verifies the result node by node against the engine's own flush. Not recommended for play.
 
 ### Diagnostics
+
+- `frame_wait_profile=1` together with `phase_profile=1` records inserted frames, consecutive refresh polls,
+  blocking joins and per-country AI intervals in `logs/stellaris_perf_waits.csv`. Off by default. This is a
+  diagnostic, not a scheduler: a frame between two chunks is not necessarily idle time. The file starts over on
+  the first activation in a session and can grow quickly. See [the measurement](bench/RESULTS.md#waiting-and-inserted-frames-stellaris-462).
+
+- With `phase_profile=1`, `phase_report.py` also shows ship graphics, GUI input and 2D tree traversal per
+  inserted frame. These times are already included in rendering. The optional `inserted_walks` array in the
+  phase JSON stores the day and those three TSC counts in that order. Only the root of a recursive walk is timed.
 
 - `profile` times every call of the hooked functions whose cache is off, split into the main thread and the other
   threads, per game day (written to the log).
@@ -505,6 +523,7 @@ clones.
 | `save_fast_format` | `1` | the numbers of a save file formatted by plain integer code instead of the runtime's printf (same text) |
 | `save_fast_writer` | `1` | the text of a save file put into the memory file without the engine's per-token temporaries, virtual size query, append and runtime memcpy (same bytes) |
 | `render_rate` | `60` | in-game refresh timer: `0` use the engine's timer, `-1` use `refreshRate`, positive = Hz |
+| `frame_tree_prefetch` | `1` | 2D tree memory hints in inserted frames: `0` off, `1` on, `2` on with address-order checks |
 | `tick_render_fps` | `0` | extra fps cap on inserted frames inside a tick (`0` = off) |
 | `render_cap_between_ticks` | `0` | extend that cap to inserted frames between ticks while running (`0` off, `1` on) |
 | `fleet_manager_cache` | `1` | cache fleet military power in the fleet manager window |
@@ -527,6 +546,7 @@ clones.
 | `modifier_flush` | `0` | `0` engine, `1` serial fast path, `2` verify, `3` control |
 | `modifier_flush_max` | `32` | largest dirty set that takes the serial path |
 | `profile`, `rule_profile`, `scope_profile`, `phase_profile` | `0` | diagnostics |
+| `frame_wait_profile` | `0` | frame-site and wait timeline; requires `phase_profile=1` |
 
 ## How it is built to be safe
 
@@ -553,7 +573,7 @@ client only, so keep the files the same.
 
 ## Building
 
-Requirements: Visual Studio 2022 (MSVC, x64) and CMake 3.20+. MinHook is fetched by CMake.
+Requirements: Visual Studio 2022 (MSVC x64 including the MASM assembler `ml64`) and CMake 3.20+. MinHook is fetched by CMake.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64

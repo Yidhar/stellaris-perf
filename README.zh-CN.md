@@ -88,6 +88,8 @@
 
   想要最快的模拟速度，设为 `0` 使用引擎自己的计时器（4.6.2 中 `refreshCap=0` 时为 30 Hz）。正整数指定 Hz，`-1` 跟随游戏的 `refreshRate` 字段。更高的刷新率可能更流畅，但会挤占主线程用于模拟的时间。这个设置只调整普通绘制和平滑插帧共用的时间判断，不保证实际帧率，也不写图形设置对象或 `settings.txt`。
 
+- **2D 图形树预取**（`frame_tree_prefetch`，默认 `1`）。主线程插帧时，插件根据上一次遍历的地址顺序，提前 24 个节点向 CPU 发出内存预取提示。预测地址只供预取指令使用。引擎每帧仍按当前链接遍历，检查可见性和裁剪，生成并提交绘制列表。移动窗口或列表变化可能让预取落空，但不会复用旧的判断结果。首次遍历和超过 65,536 个节点的部分不预取。模式 `2` 还会统计相同位置的地址变化次数，不重复绘制。加载时核对遍历循环和可见性调用的指令字节。[三个存档实测](bench/RESULTS.md#2d-tree-prefetch-stellaris-462)，树遍历本身的耗时约减半，不是整帧耗时减半。
+
 ### 可选
 
 - **tick 内额外限帧**（`tick_render_fps`，默认 `0`，关闭）。开启帧平滑时，引擎能在模拟 tick 中间插帧。正整数限制每秒插帧数，不限制普通绘制。限帧可能让画面明显变卡：[后期存档速度 5 实测](bench/RESULTS.md#frame-rate-during-play-stellaris-462)，旧的 10/1 组合使帧率从 22.7 降到 14.9 fps，间隔 ≥100 ms 的比例从 1.1% 升至 17.4%。
@@ -111,6 +113,10 @@
 - **修正器图刷新快速路径**（`modifier_flush`、`modifier_flush_max`）。引擎在每个效果块和命令之后，都会用一个约 100 个任务的并行作业刷新修正器节点图，即使只有一个节点是脏的。这一项在主线程上串行重建很小、而且完全已知的脏集合，遵循引擎的类别顺序，模式 `2` 会把结果逐节点和引擎自己的刷新对比。不建议用于实际游玩。
 
 ### 诊断
+
+- 同时启用 `frame_wait_profile=1` 和 `phase_profile=1`，会把插帧、连续刷新检查、阻塞汇合和各国 AI 耗时写入 `logs/stellaris_perf_waits.csv`。默认关闭。该设置只记录时序，不改变调度；两个工作块之间画一帧，不代表主线程当时已经空闲。每局首次开启时会重写文件，长时间记录会产生较大文件。见[实测](bench/RESULTS.md#waiting-and-inserted-frames-stellaris-462)。
+
+- 开启 `phase_profile=1` 后，`phase_report.py` 还会列出每次插帧中舰船显示、GUI 输入、2D 树遍历的耗时。它们已经计入渲染时间，不要重复相加。阶段 JSON 的可选数组 `inserted_walks` 依次记录游戏日和这三项的 TSC 计数；递归遍历只计最外层。
 
 - `profile` 对已挂钩且缓存关闭的函数，按主线程和其他线程分开，统计每个游戏日里每次调用的耗时（写入日志）。
 - `rule_profile` 每 30 秒左右把每条游戏规则、每条路径（引擎、绕过、命中、未命中）的调用数和周期数写入 `logs\stellaris_perf_rules.csv`。
@@ -148,6 +154,7 @@
 | `save_fast_format` | `1` | 存档里的数字用普通整数代码格式化，不走运行时的 printf（文本一致） |
 | `save_fast_writer` | `1` | 存档文本直接放进内存文件，省掉引擎每个 token 的临时对象、虚调用查大小、Append 和运行时 memcpy（字节一致） |
 | `render_rate` | `60` | 游戏内绘制计时器：`0` 使用引擎原有计时器，`-1` 跟随 `refreshRate`，正整数指定 Hz |
+| `frame_tree_prefetch` | `1` | 插帧时预取 2D 图形树节点：`0` 关，`1` 开，`2` 开启并核对地址顺序 |
 | `tick_render_fps` | `0` | tick 内每秒最多插多少帧（`0` = 不额外限制） |
 | `render_cap_between_ticks` | `0` | 模拟运行时也限制 tick 之间的插帧（`0` 关，`1` 开） |
 | `fleet_manager_cache` | `1` | 缓存舰队管理器窗口里的舰队军事实力 |
@@ -170,6 +177,7 @@
 | `modifier_flush` | `0` | `0` 引擎，`1` 串行快速路径，`2` 校验，`3` 对照 |
 | `modifier_flush_max` | `32` | 走串行路径的最大脏集合 |
 | `profile`、`rule_profile`、`scope_profile`、`phase_profile` | `0` | 诊断 |
+| `frame_wait_profile` | `0` | 插帧调用点和等待时间线，需开启 `phase_profile=1` |
 
 ## 设计上怎么保证安全
 
@@ -186,7 +194,7 @@ Stellaris 的多人游戏是锁步的：每个客户端模拟同一局游戏，�
 
 ## 编译
 
-需要 Visual Studio 2022（MSVC，x64）和 CMake 3.20+。MinHook 由 CMake 自动获取。
+需要 Visual Studio 2022（MSVC x64，含 MASM 汇编器 `ml64`）和 CMake 3.20+。MinHook 由 CMake 自动获取。
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64

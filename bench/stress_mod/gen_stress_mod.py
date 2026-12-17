@@ -75,8 +75,10 @@ Set a count/size knob to 0 to disable that module (ai_pop_mult <= 1 disables M10
      globals, `et_buildings` buildings and `et_rule_dyn` checks in the overridden game rules; every
      read is guarded by `exists` first, as the mod does (a missing target would log an error).
      `et_ship_dyn` scales it to per-ship work: every country saves `perfstress_cty_@this`, and the M9c
-     combat loop checks, per ship and day, half owner-keyed hits with a `.capital_scope` second segment
+     combat loop checks, per ship and day, half owner-keyed hits with a nested `capital_scope` switch
      and half `perfstress_layer_@this` lookups from the owner (mostly misses).
+  Optional --script_errors N (0..10000): at each human monthly pulse queue one month of daily
+     probes. Each requests N deliberately invalid owner switches, not N lines on disk. Off by default.
 All flag names are static and bounded (the 65535 flag-name cap).
 Only writing to the default --out folder also registers mod/zz_perf_stress.mod in Documents.
 """
@@ -106,10 +108,11 @@ PARAMS = {
     "et_fleet": 1,        # M11 fleet system-entry events gate on event targets
     "et_locals": 10,      # M11 local event targets saved on the M9c combat loop's chain base
     "et_local_reads": 5,  # M11 local event targets read per ship per combat day
-    "et_dynamic": 200,    # M11 dynamic global targets `perfstress_layer_@this` saved on random planets
-    "et_buildings": 6,    # M11 buildings whose potential resolves `event_target:perfstress_layer_@this.solar_system`
+    "et_dynamic": 200,    # M11 nonzero enables dynamic global targets keyed by colony
+    "et_buildings": 6,    # M11 buildings checking each layer's system and owner
     "et_rule_dyn": 3,     # M11 dynamic event-target checks added to the two overridden game rules
     "et_ship_dyn": 10,    # M11 dynamic event-target checks per ship per combat day (M9c loop, main thread)
+    "script_errors": 0,   # opt-in daily invalid context switches; independent of ship and planet counts
     "mtth_planet": 7,     # M8
     "mtth_country": 9,    # M8
     # M9 arena (fleet size = sum of ship-size fleet_slot_size: corvette 1, cruiser 3, battleship 4, titan 8)
@@ -384,6 +387,15 @@ else_if = {
     return ev, hook
 
 
+def dynamic_check(key, scope, flag):
+    # In 4.6 @this.owner changes the dynamic key itself: the exists guard
+    # on @this then protects a different lookup. Resolve the guarded target
+    # first, and guard the secondary scope too (e.g. a country with no capital).
+    target = f"event_target:perfstress_{key}_@this"
+    return (f"exists = {target}\n"
+            f"{target} = {{ exists = {scope} {scope} = {{ {flag} }} }}\n")
+
+
 def m9_fanout(p):
     """M9a battle events, M9b per-hit events, M9c daily combat loop, M9e ship-destroyed events.
     Returns (events, {on_action: [event ids]}, static modifier lines)."""
@@ -457,13 +469,11 @@ ship_event = {{
         dyn = []
         for k in range(p["et_ship_dyn"]):
             if k % 2 == 0:
-                dyn.append("\tif = {\n\t\tlimit = {\n\t\t\texists = event_target:perfstress_cty_@this\n"
-                           f"\t\t\tevent_target:perfstress_cty_@this.capital_scope = {{ has_planet_flag = perfstress_never_{k} }}\n"
-                           "\t\t}\n\t\tset_country_flag = perfstress_never_lt\n\t}\n")
+                test = dynamic_check("cty", "capital_scope", f"has_planet_flag = perfstress_never_{k}")
             else:
-                dyn.append("\tif = {\n\t\tlimit = {\n\t\t\texists = event_target:perfstress_layer_@this\n"
-                           f"\t\t\tevent_target:perfstress_layer_@this.solar_system = {{ has_star_flag = perfstress_never_{k} }}\n"
-                           "\t\t}\n\t\tset_country_flag = perfstress_never_lt\n\t}\n")
+                test = dynamic_check("layer", "solar_system", f"has_star_flag = perfstress_never_{k}")
+            dyn.append("\tif = {\n\t\tlimit = {\n" + ind(test, 3) +
+                       "\t\t}\n\t\tset_country_flag = perfstress_never_lt\n\t}\n")
         ship_dyn = f"owner = {{\n{''.join(dyn)}}}\n" if dyn else ""
         ship_body = (reads + local_reads + ship_dyn + "change_variable = { which = perfstress_cl_days value = 1 }\n"
                      + "if = {\n\tlimit = { NOT = { has_ship_flag = perfstress_cl_flip } }\n\tset_ship_flag = perfstress_cl_flip\n"
@@ -620,6 +630,9 @@ country_event = {{
 
 
 def gen(p, out):
+    errors = p.get("script_errors", 0)
+    if not 0 <= errors <= 10000:
+        raise ValueError("--script_errors must be between 0 and 10000")
     files = {}
     ship = [f"perfstress_ship_{i}" for i in range(1, p["ship_mods"] + 1)]
     country = [f"perfstress_country_{i}" for i in range(1, p["country_mods"] + 1)]
@@ -679,6 +692,29 @@ country_event = {
 """)
         et_hook += ("if = {\n\tlimit = { is_ai = no NOT = { has_global_flag = perfstress_et_cty_init } }\n"
                     "\tcountry_event = { id = perfstress.1101 }\n}\n")
+    if errors:
+        # Do not reschedule from .1102 itself: a growing FROM chain would
+        # make the scope dump longer every day. A Stellaris month is 30 days.
+        et_hook += "if = {\n\tlimit = { is_ai = no }\n\tcountry_event = { id = perfstress.1102 }\n"
+        et_hook += "".join(f"\tcountry_event = {{ id = perfstress.1102 days = {day} }}\n" for day in range(1, 30))
+        et_hook += "}\n"
+        # One known-invalid switch per attempt, not a missing event target
+        # (that would produce a second, unrelated diagnostic). Bound each loop.
+        attempt = ("if = {\n\tlimit = { owner = { always = no } }\n"
+                   "\tset_planet_flag = perfstress_never_lt\n}\n")
+        probes = "".join(spawn_loop(min(100, errors - i), attempt) for i in range(0, errors, 100))
+        et_ev.append(f"""
+country_event = {{
+	id = perfstress.1102
+	hide_window = yes
+	is_triggered_only = yes
+	immediate = {{
+		random_galaxy_planet = {{
+			limit = {{ NOT = {{ exists = owner }} }}
+{ind(probes, 3)}		}}
+	}}
+}}
+""")
     ev = [f"namespace = perfstress\n"]
     # M5 setup + M1/M3 chain start + M2, from the monthly country pulse
     ev.append(f"""
@@ -795,19 +831,16 @@ country_event = {{
     rules = rules.replace("\r\n", "\n")
     sensors = block(rules, "system_blocks_sensors")  # OR: add checks that are always false
     extra_or = "".join(f"\t\thas_star_flag = perfstress_rule_{i}\n" for i in range(1, p["rule_checks"] + 1))
+    layer_test = dynamic_check("layer", "solar_system", "has_star_flag = perfstress_never")
     if p["et_rule_dyn"]:
-        # OR: false for every system (the planet-keyed names never match a system; the star flag never exists)
-        extra_or += "".join("\t\tAND = {\n\t\t\texists = event_target:perfstress_layer_@this\n"
-                            "\t\t\tevent_target:perfstress_layer_@this.solar_system = { has_star_flag = perfstress_never }\n\t\t}\n"
-                            for _ in range(p["et_rule_dyn"]))
+        # OR: false even if a numeric target ID matches (the star flag never exists).
+        extra_or += ("\t\tAND = {\n" + ind(layer_test, 3) + "\t\t}\n") * p["et_rule_dyn"]
     sensors = sensors.replace("\tOR = {\n", "\tOR = {\n" + extra_or, 1)
     bombard = block(rules, "can_orbital_bombard")  # implicit AND: add checks that are always true
     extra_and = "".join(f"\tNOT = {{ has_global_flag = perfstress_rule_{i} }}\n" for i in range(1, p["rule_checks"] + 1))
     if p["et_rule_dyn"]:
         # implicit AND: true for every planet (NOT of a check that needs a star flag nobody sets)
-        extra_and += "".join("\tNOT = {\n\t\tAND = {\n\t\t\texists = event_target:perfstress_layer_@this\n"
-                             "\t\t\tevent_target:perfstress_layer_@this.solar_system = { has_star_flag = perfstress_never }\n\t\t}\n\t}\n"
-                             for _ in range(p["et_rule_dyn"]))
+        extra_and += ("\tNOT = {\n\t\tAND = {\n" + ind(layer_test, 3) + "\t\t}\n\t}\n") * p["et_rule_dyn"]
     bombard = bombard.replace("{\n", "{\n" + extra_and, 1)
     files["common/game_rules/zz_perf_stress_rules.txt"] = sensors + "\n\n" + bombard + "\n"
 
@@ -828,13 +861,9 @@ perfstress_building_{i} = {{
 		exists = owner
 		OR = {{
 			AND = {{
-				exists = event_target:perfstress_layer_@this
-				event_target:perfstress_layer_@this.solar_system = {{ has_star_flag = perfstress_never_{i} }}
-			}}
+{ind(dynamic_check("layer", "solar_system", f"has_star_flag = perfstress_never_{i}"), 4)}			}}
 			AND = {{
-				exists = event_target:perfstress_layer_@this
-				event_target:perfstress_layer_@this.owner = {{ has_country_flag = perfstress_never_{i} }}
-			}}
+{ind(dynamic_check("layer", "owner", f"has_country_flag = perfstress_never_{i}"), 4)}			}}
 		}}
 	}}
 	resources = {{
@@ -901,6 +930,8 @@ def main():
     if a.enable or a.disable:
         set_enabled(a.enable)
         return
+    if not 0 <= a.script_errors <= 10000:
+        ap.error("--script_errors must be between 0 and 10000")
     gen({k: getattr(a, k) for k in PARAMS}, a.out)
 
 
