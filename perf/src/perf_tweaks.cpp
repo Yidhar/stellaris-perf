@@ -1724,6 +1724,7 @@ void Apply(const Settings& s) {
     ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk);
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
+    render::SetRate(s.render_rate);
     render::SetFps(s.tick_render_fps);
     ui::SetProbe(s.ui_probe);
     ui::SetCapAll(s.render_cap_between_ticks);
@@ -1762,6 +1763,10 @@ void Apply(const Settings& s) {
         shared->fleet_view_hooked = g_fv_hooked ? 1 : 0;
         shared->tooltip_cache = tooltip::Installed() ? s.tooltip_cache : -1;
         shared->tooltip_cache_ms = s.tooltip_cache_ms;
+        shared->render_rate = render::RateInstalled() ? s.render_rate : 0;
+        shared->render_rate_hooked = render::RateInstalled();
+        shared->tick_render_fps = render::Installed() ? s.tick_render_fps : 0;
+        shared->render_cap_between_ticks = s.render_cap_between_ticks;
         MemoryBarrier();
         InterlockedIncrement64((volatile LONG64*)&shared->applied_seq);
     }
@@ -1786,12 +1791,12 @@ bool SetUserSettings(const Settings& s) {
         "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d ship_parallel_chunk=%d modifier_flush=%d "
         "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d "
         "latest_design_cache=%d design_upkeep_once=%d startup_log_linear=%d startup_file_cache=%d startup_lookup_hash=%d "
-        "startup_script_reader=%d",
+        "startup_script_reader=%d render_rate=%d tick_render_fps=%d render_cap_between_ticks=%d",
         s.frame_smoothing, (int)s.opinion_cache, s.rule_cache, (int)s.fleet_manager_cache,
         s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, s.ship_parallel_chunk,
         s.modifier_flush, (int)s.profile, (int)s.ui_power_cache, s.tooltip_cache, s.tooltip_cache_ms, s.fleet_upgrade_cache,
         s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once, s.startup_log_linear, s.startup_file_cache,
-        s.startup_lookup_hash, s.startup_script_reader);
+        s.startup_lookup_hash, s.startup_script_reader, s.render_rate, s.tick_render_fps, (int)s.render_cap_between_ticks);
     return true;
 }
 

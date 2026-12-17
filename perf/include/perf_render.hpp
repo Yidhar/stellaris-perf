@@ -4,17 +4,13 @@
 
 namespace perf::render {
 
-// Frame rate cap for the frames the engine draws in the middle of a tick (frame smoothing).
-//
-// With frame smoothing on the engine renders a frame from inside the simulation (the checks sit in the micro-tick loops
-// and between the daily/monthly phases) whenever its refresh-rate based timer says one is due; on a high-refresh monitor
-// that is up to the monitor's rate, and every such frame walks and draws the whole GUI window tree on the simulation
-// thread. This hooks the engine's RenderFrame (the one function all those sites call) and drops the calls made inside a
-// tick that come closer together than 1 / fps seconds. The frames between ticks are not touched. Display only.
-
-// Finds RenderFrame from the call sites' byte pattern (every site must call the same function) and hooks it.
+// Two separate display controls. IsRenderNeeded is shared by the ordinary draw and frame smoothing.
+// RenderFrame is only the latter (inside ticks and optionally between ticks).
 bool Install(uintptr_t base);
-// 0 = the game's own rate.
+// 0 leaves the timer alone, -1 follows refreshRate, positive values set the timer's Hz.
+void SetRate(int rate);
+bool RateInstalled();
+// Optional extra cap on inserted frames; 0 = no cap.
 void SetFps(int fps);
 // The tick detour reports where a tick starts and ends (main thread).
 void TickBegin();

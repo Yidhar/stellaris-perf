@@ -126,7 +126,7 @@ class Bench:
 
 
 # perf_shared.hpp: SharedStats
-PERF_STATS_FMT = "<IIQiiiiiiiiQQQQQQQQQQQQQQQQIIIIIIIIIIIIiiiiQQQQQQQQQiiQQQQQQQQiiQQQQQQQQQQQ"
+PERF_STATS_FMT = "<IIQiiiiiiiiQQQQQQQQQQQQQQQQIIIIIIIIIIIIiiiiQQQQQQQQQiiQQQQQQQQiiQQQQQQQQQQQiiii"
 PERF_STATS_FIELDS = ("magic", "size", "applied_seq", "frame_smoothing", "opinion_cache", "rule_cache",
                      "fleet_manager_cache", "fleet_manager_reinforce_ms", "flag_simd", "flag_expiry_skip", "fleet_parallel_grain1",
                      "fleet_manager_updates", "reinforce_skipped", "reinforce_passed", "fleet_power_hits",
@@ -141,7 +141,8 @@ PERF_STATS_FIELDS = ("magic", "size", "applied_seq", "frame_smoothing", "opinion
                      "upgrade_ns", "path_kept", "path_asked", "path_mismatches", "path_ns",
                      "latest_design_cache", "design_upkeep_once", "latest_kept", "latest_asked", "latest_mismatches", "latest_ns",
                      "design_value_kept", "design_value_asked", "design_value_mismatches", "design_value_ns",
-                     "upkeep_once_kept", "upkeep_once_computed", "upkeep_once_mismatches")
+                     "upkeep_once_kept", "upkeep_once_computed", "upkeep_once_mismatches",
+                     "render_rate", "render_rate_hooked", "tick_render_fps", "render_cap_between_ticks")
 PERF_MAGIC = 0x31465250
 
 
@@ -170,7 +171,7 @@ INI_OFF = {"frame_smoothing": -1, "opinion_cache": 0, "rule_cache": 0, "fleet_ma
            "colony_monthly_batch": 0, "pop_jobs_single_pass": 0, "pop_faction_batch": 0, "pop_jobs_node_batch": 0,
            "pop_jobs_flush_first": 0, "node_trace": 0, "modifier_cascade_gate": 0, "ai_parallel_lpt": 0,
            "ai_weight_cache": 0, "ai_nested_inline": 0, "save_fast_format": 0, "save_fast_writer": 0, "tick_render_fps": 0,
-           "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
+           "render_rate": 0, "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
 
 
 def plugin_defaults():

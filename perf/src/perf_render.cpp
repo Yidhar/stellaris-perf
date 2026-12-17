@@ -4,12 +4,14 @@
 #include "perf_ui.hpp"
 #include "perf_phase.hpp"
 #include "MinHook.h"
+#include "stellaris_sdk.hpp"
 
 #include <windows.h>
 #include <intrin.h>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 
 namespace perf::render {
 namespace {
@@ -23,23 +25,104 @@ std::atomic<uint64_t> g_dropped{ 0 }, g_passed{ 0 };
 uint64_t g_last = 0;      // TSC of the last frame let through inside a tick (main thread only)
 double g_tsc_per_sec = 0;  // measured when the hook is installed
 
-// The call sites of RenderFrame all look like this (RenderFrameIfNeeded inlined; 35 sites):
-//   cmp byte ptr [reg+5D0h], 0 ; je ; cmp byte ptr [rip+g_bFrameSmoothing], 0 ; je ; cmp dword ptr [rip+g_nTicksPerTurn], 1 ; jne ;
-//   cmp byte ptr [reg+0A0h], 0 ; je ; call RenderFrame
-// (the registers and the optional REX prefix differ between sites).
-bool IsSite(const uint8_t* p, size_t* len) {
-    if (!(p[0] == 0x80 && p[1] >= 0x80 && p[1] <= 0xBF && p[2] == 0xD0 && p[3] == 0x05 && p[4] == 0 && p[5] == 0 && p[6] == 0)) return false;
-    if (p[7] != 0x74) return false;
-    const uint8_t* q = p + 9;
-    if (!(q[0] == 0x80 && q[1] == 0x3D && q[6] == 0x00 && q[7] == 0x74)) return false;
-    q += 9;
-    if (!(q[0] == 0x83 && q[1] == 0x3D && q[6] == 0x01 && q[7] == 0x75)) return false;
-    q += 9;
-    if (q[0] == 0x41) ++q;
-    if (!(q[0] == 0x80 && q[1] >= 0xB8 && q[1] <= 0xBF && q[2] == 0xA0 && q[3] == 0 && q[4] == 0 && q[5] == 0 && q[6] == 0x00 && q[7] == 0x74)) return false;
-    q += 9;
-    if (q[0] != 0xE8) return false;
-    *len = (size_t)(q + 5 - p);
+// Both normal drawing and frame smoothing ask the same question. Leave the engine's clock,
+// last-Present bookkeeping, and any unconditional draws alone. Only shift the by-value margin.
+using NeededFn = bool (*)(const void*, double);
+NeededFn g_needed = nullptr;
+bool g_rate_installed = false;
+std::atomic<int> g_rate{ 0 };
+
+template<class T>
+T Read(const void* from, ptrdiff_t offset = 0) {
+    T value;
+    memcpy(&value, static_cast<const uint8_t*>(from) + offset, sizeof value);
+    return value;
+}
+
+constexpr int kFloor = static_cast<int>(sdk::rt::CInGameIdler_render_rate_floor);
+constexpr ptrdiff_t kHz = sdk::ent::CGraphicsSettings::refreshRate;
+constexpr ptrdiff_t kCap = sdk::ent::CGraphicsSettings::refreshCap;
+
+// The engine divides in single precision, then promotes to double to subtract the caller's margin.
+// Original threshold = period(native) - margin. Substituting this argument gives period(target) - margin.
+constexpr double Period(int hz) { return static_cast<double>(1.0f / static_cast<float>(hz)); }
+
+double AdjustMargin(const void* idler, double margin, int rate) {
+    const auto* graphics = Read<const void*>(idler, sdk::rt::CGameIdler_graphics);
+    const auto* settings = Read<const void*>(graphics, sdk::rt::CGraphics_settings);
+    const int hz = Read<int>(settings, kHz);
+    const int target = rate == -1 ? hz : rate;
+    if (target <= 0) return margin;
+    const int cap = Read<int>(settings, kCap);
+    const int lower = hz < cap ? hz : cap;
+    const int native = lower < kFloor ? kFloor : lower;
+    return native == target ? margin : margin + (Period(native) - Period(target));
+}
+
+bool NeededDetour(const void* idler, double margin) {
+    const int rate = g_rate.load(std::memory_order_relaxed);
+    return g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
+}
+
+bool CallsPredicate(const uint8_t* site, const uint8_t* target) {
+    return site[0] == 0xE8 && site + 5 + Read<int32_t>(site + 1) == target &&
+           site[5] == 0x84 && site[6] == 0xC0;  // test al, al
+}
+
+// Reject a changed entry or calculation even if the executable has a supported timestamp.
+// Walk the instruction stream, checking displacements against the SDK, not a build-specific RVA.
+bool MatchesPredicate(const uint8_t* p) {
+    auto match = [&](std::initializer_list<uint8_t> bytes) {
+        if (memcmp(p, bytes.begin(), bytes.size()) != 0) return false;
+        p += bytes.size();
+        return true;
+    };
+    auto field = [&](ptrdiff_t expected) {
+        const int32_t d = Read<int32_t>(p);
+        p += sizeof d;
+        return d == expected;
+    };
+    if (!match({0x40, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0xd9, 0x0f, 0x29, 0x74, 0x24, 0x20,
+                0x48, 0x8b, 0x0d})) return false;
+    p += sizeof(int32_t);  // clock object, RIP-relative
+    if (!match({0x0f, 0x28, 0xf1, 0x48, 0x8b, 0x01, 0xff, 0x50})) return false;
+    ++p;  // clock's virtual slot; only the original calls it
+    if (!match({0x4c, 0x8b, 0x8b}) || !field(sdk::rt::CGameIdler_graphics) ||
+        !match({0x41, 0xb8}) || !field(kFloor) || !match({0xf3, 0x0f, 0x10, 0x0d})) return false;
+    const int32_t disp = Read<int32_t>(p);
+    p += sizeof disp;
+    if (Read<float>(p, disp) != 1.0f || !match({0x0f, 0x28, 0xd8, 0x49, 0x8b, 0x41}) ||
+        Read<int8_t>(p++) != sdk::rt::CGraphics_settings) return false;
+    return match({0xf2, 0x41, 0x0f, 0x5c, 0x99}) && field(sdk::rt::CGraphics_last_present) &&
+           match({0x8b, 0x90}) && field(kHz) && match({0x8b, 0x88}) && field(kCap) &&
+           match({0x41, 0x8b, 0xc0, 0x3b, 0xc8, 0x0f, 0x4f, 0xc1, 0x41, 0x3b, 0xd0, 0x44, 0x0f, 0x4f, 0xc2,
+                  0x41, 0x3b, 0xc0, 0x44, 0x0f, 0x4c, 0xc0, 0x66, 0x41, 0x0f, 0x6e, 0xc0, 0x0f, 0x5b, 0xc0,
+                  0xf3, 0x0f, 0x5e, 0xc8, 0x0f, 0x5a, 0xd1, 0xf2, 0x0f, 0x5c, 0xd6, 0x0f, 0x28, 0x74, 0x24, 0x20,
+                  0x66, 0x0f, 0x2f, 0xd3, 0x0f, 0x96, 0xc0});
+}
+
+bool InstallRate(uintptr_t base) {
+    auto* target = reinterpret_cast<uint8_t*>(base + sdk::fn::CInGameIdler_IsRenderNeeded);
+    const auto* outer = reinterpret_cast<const uint8_t*>(base + sdk::site::CInGameIdler_RenderInternal_CheckRefresh);
+    const auto* nested = reinterpret_cast<const uint8_t*>(base + sdk::site::CGameState_IsRenderFrameNeeded_CheckRefresh);
+    bool matches = false;
+    __try {
+        matches = CallsPredicate(outer, target) && CallsPredicate(nested, target) && MatchesPredicate(target);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        matches = false;  // e.g. an unreadable RIP-relative constant
+    }
+    if (!matches) {
+        Log("render_rate unavailable: refresh calls or IsRenderNeeded bytes do not match the SDK");
+        return false;
+    }
+    if (MH_CreateHook(target, (LPVOID)&NeededDetour, (LPVOID*)&g_needed) != MH_OK || perf::EnableHook(target) != MH_OK) {
+        Log("render_rate unavailable: could not hook IsRenderNeeded");
+        return false;
+    }
+    Log("render_rate: verified IsRenderNeeded RVA 0x%llX (outer call 0x%llX, nested call 0x%llX)",
+        (unsigned long long)sdk::fn::CInGameIdler_IsRenderNeeded,
+        (unsigned long long)sdk::site::CInGameIdler_RenderInternal_CheckRefresh,
+        (unsigned long long)sdk::site::CGameState_IsRenderFrameNeeded_CheckRefresh);
     return true;
 }
 
@@ -63,34 +146,11 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
 }  // namespace
 
 bool Install(uintptr_t base) {
-    auto dos = (const IMAGE_DOS_HEADER*)base;
-    auto nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-    auto sec = IMAGE_FIRST_SECTION(nt);
-    const uint8_t *b = nullptr, *e = nullptr;
-    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-        if (memcmp(sec[i].Name, ".text", 5) == 0) {
-            b = (const uint8_t*)(base + sec[i].VirtualAddress);
-            e = b + sec[i].Misc.VirtualSize;
-        }
-    }
-    if (!b) return false;
-    const uint8_t* target = nullptr;
-    int sites = 0;
-    for (const uint8_t* p = b; p + 60 < e; ++p) {
-        size_t len;
-        if (p[0] != 0x80 || !IsSite(p, &len)) continue;
-        const uint8_t* call = p + len - 5;
-        const uint8_t* t = call + 5 + *(const int32_t*)(call + 1);
-        if (t < b || t >= e) continue;
-        if (target && t != target) {
-            Log("render: the RenderFrame call sites do not agree on one function; the cap stays off");
-            return false;
-        }
-        target = t;
-        ++sites;
-    }
-    if (sites < 5 || !target) {
-        Log("render: found %d RenderFrame call sites (expected about 35); the cap stays off", sites);
+    g_rate_installed = InstallRate(base);  // independent of the optional extra cap
+    auto* target = reinterpret_cast<uint8_t*>(base + sdk::fn::CGameState_RenderFrame);
+    constexpr uint8_t entry[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18};
+    if (memcmp(target, entry, sizeof entry) != 0) {
+        Log("render: RenderFrame entry mismatch; the extra cap stays off");
         return false;
     }
     {   // TSC rate against QPC (the TSC is invariant on every CPU this game runs on)
@@ -103,16 +163,18 @@ bool Install(uintptr_t base) {
         const uint64_t t1 = __rdtsc();
         g_tsc_per_sec = (double)(t1 - t0) * (double)f.QuadPart / (double)(q1.QuadPart - q0.QuadPart);
     }
-    g_target = (uint8_t*)target;
+    g_target = target;
     if (MH_CreateHook(g_target, (LPVOID)&RenderDetour, (LPVOID*)&g_orig) != MH_OK || perf::EnableHook(g_target) != MH_OK) {
         Log("render: could not hook RenderFrame; the cap stays off");
         g_target = nullptr;
         return false;
     }
-    Log("render: RenderFrame at RVA 0x%llX (%d call sites)", (unsigned long long)((uintptr_t)target - base), sites);
+    Log("render: RenderFrame at RVA 0x%llX", (unsigned long long)sdk::fn::CGameState_RenderFrame);
     return true;
 }
 
+bool RateInstalled() { return g_rate_installed; }
+void SetRate(int rate) { g_rate.store(g_rate_installed && rate >= -1 ? rate : 0, std::memory_order_relaxed); }
 void SetFps(int fps) { g_fps.store(fps < 0 ? 0 : fps); }
 void TickBegin() { g_in_tick.fetch_add(1); }
 void TickEnd() { g_in_tick.fetch_sub(1); }

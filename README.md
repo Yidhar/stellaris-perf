@@ -403,20 +403,29 @@ are off pass straight through to the engine.
   over 72 months with the setting alternating per autosave: the save phase 677 ms off, 375 ms on per autosave (medians
   669 / 361), the autosave day's wall time 1543 ms to 1245 ms.
 
-- **Frame cap inside ticks** (`tick_render_fps`, default 10). With frame smoothing on, the engine draws a frame from inside
-  the simulation whenever its refresh-rate based timer says one is due; on a high-refresh monitor that is up to the
-  monitor's rate, and every such frame walks and draws the whole GUI window tree on the simulation thread. The plugin
-  hooks the engine's `RenderFrame` (all 35 call sites, found by their byte pattern, must call the same function) and
-  drops the calls made inside a tick that come closer together than 1 / `tick_render_fps` seconds; `0` leaves the game's
-  own rate. Display only.
+### On by default: display timing
 
-- **The same cap between ticks** (`render_cap_between_ticks`, default on). The engine also calls `RenderFrame` from its
-  main loop between ticks, and those calls were about half of all `RenderFrame` time. With this on they follow the same
-  cap, but only while the simulation is running (a tick ended in the last 250 ms); paused, in a menu or loading, nothing is
-  capped. (Dropping the draw step of each loop iteration instead made the game slower: the engine's own frame logic then
-  redid the GUI update more often.)
+- **In-game render timer** (`render_rate`, default `60`). The 60 Hz timer favours smoother motion. In
+  [tests on 4.6.2](bench/RESULTS.md#changing-the-refresh-timer-render_rate-stellaris-462), it raised the frame
+  rate from 27.8 to 52.0 fps at speed 3 in 2200 with no measurable change in time per game day. At speed 5
+  in 2350 it raised 24.5 to 41.1 fps, but each day took 14% longer. At 120 Hz we saw 65.2 fps and 41% more
+  time per day. Both comparisons are against the engine's timer.
+
+  For the fastest simulation, set `0` to use the engine's timer (30 Hz when `refreshCap=0` in 4.6.2).
+  Positive values specify Hz; `-1` follows the game's `refreshRate` field. Higher rates can look smoother but
+  leave less main-thread time for simulation. This controls when ordinary and inserted frames are due, not
+  the fps you will get. It does not write graphics settings or `settings.txt`.
 
 ### Optional
+
+- **Extra cap inside ticks** (`tick_render_fps`, default `0`, off). With frame smoothing on, the engine can insert
+  frames during a simulation tick. A positive value limits those frames per second, not ordinary draws. This can
+  make motion noticeably choppy: at speed 5 in a late save, the old 10/1 combination lowered 22.7 to 14.9 fps and
+  raised the share of intervals of at least 100 ms from 1.1% to 17.4% ([measurements](bench/RESULTS.md#frame-rate-during-play-stellaris-462)).
+
+- **Extend the extra cap between ticks** (`render_cap_between_ticks`, default `0`, off). With `tick_render_fps`
+  positive, `1` also caps inserted frames between ticks while the simulation runs (a tick ended in the last 250 ms).
+  If your existing INI still specifies `10` and `1`, set both to `0` to remove the extra limits.
 
 - **Frame smoothing** (`frame_smoothing`). Sets the engine's own `g_bFrameSmoothing` (the `smooth` console command):
   with it on, the game renders frames in the middle of a tick (smoother UI, slower simulation). `-1` leaves the game's
@@ -495,8 +504,9 @@ clones.
 | `ai_nested_inline` | `0` | experimental: a parallel-for started inside a country's AI update runs on that thread; measured within noise |
 | `save_fast_format` | `1` | the numbers of a save file formatted by plain integer code instead of the runtime's printf (same text) |
 | `save_fast_writer` | `1` | the text of a save file put into the memory file without the engine's per-token temporaries, virtual size query, append and runtime memcpy (same bytes) |
-| `tick_render_fps` | `10` | most frames per second drawn in the middle of a tick (`0` = the game's own rate) |
-| `render_cap_between_ticks` | `1` | the same cap for the frames drawn between ticks, while the simulation runs |
+| `render_rate` | `60` | in-game refresh timer: `0` use the engine's timer, `-1` use `refreshRate`, positive = Hz |
+| `tick_render_fps` | `0` | extra fps cap on inserted frames inside a tick (`0` = off) |
+| `render_cap_between_ticks` | `0` | extend that cap to inserted frames between ticks while running (`0` off, `1` on) |
 | `fleet_manager_cache` | `1` | cache fleet military power in the fleet manager window |
 | `fleet_manager_reinforce_ms` | `1000` | minimum ms between reinforcement recalculations (`0` = the game's own throttle) |
 | `ui_power_cache` | `1` | cache the fleet military power the rest of the in-game GUI asks for (fleet window, outliner rows, tooltips) |

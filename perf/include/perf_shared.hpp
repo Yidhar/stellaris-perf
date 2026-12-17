@@ -99,6 +99,11 @@ struct SharedStats {
     uint64_t upkeep_once_kept;         // category multipliers inside the evaluations: reused / computed
     uint64_t upkeep_once_computed;
     uint64_t upkeep_once_mismatches;   // verify
+    // In-game frame scheduling. Appended so existing readers of the prefix still work.
+    int32_t render_rate;
+    int32_t render_rate_hooked;
+    int32_t tick_render_fps;
+    int32_t render_cap_between_ticks;
 };
 #pragma pack(pop)
 

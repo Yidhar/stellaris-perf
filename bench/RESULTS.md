@@ -1,6 +1,6 @@
 # Measured effect (Stellaris 4.5.2 to 4.6.2)
 
-All numbers are game days played per wall-clock time under the plugin's defaults ("all on") against the same plugin with
+The first comparison is game days played per wall-clock time under the defaults at the time ("all on") against the same plugin with
 every optimization switched off ("all off"), in one game session per group, measured with
 [`scripts/ab_setting.py`](scripts/ab_setting.py) (ABBA / BAAB segments, the game reloaded for every group).
 The effect is estimated by [`scripts/regress_ab.py`](scripts/regress_ab.py): a log-linear model with a fixed effect per
@@ -49,7 +49,7 @@ The sampled wall times are within the noise. Frames are already scarce at about 
 costs tens of milliseconds late in the game), so the cap only binds for the frames above that; 10 and 5 save the same
 4.6 points. Interleaved A/B runs (8 groups each) of 30 against 10 gave -0.7 % (95 % CI -7.3 .. +6.4) and of 30 against
 5 gave -13.1 % (-19.6 .. -6.1): both are compatible with the roughly 5 % the profile predicts, the second one is
-probably a lucky draw. The default is 10.
+probably a lucky draw. The default at the time was 10; the two caps are now off (see the 4.6.2 frame timings below).
 
 ## Frame cap between ticks (`render_cap_between_ticks`)
 
@@ -66,6 +66,109 @@ Main-thread samples (60 s each, two repeats): `RenderFrame` 14.4 / 15.1 % withou
 Tried and rejected: dropping the draw step (RVA 0x334160) of each loop iteration at 10 fps. The game got slower
 (231 to about 280 ms per day): the engine then ran the GUI update (RVA 0x9293a0, 0x1c0a7a0, 0x1A4D610) and `RenderFrame`
 more than twice as often (their samples went from 6.3 / 3.4 / 2.7 % to 15.5 / 8.7 / 7.5 %).
+
+## Frame rate during play (Stellaris 4.6.2)
+
+DX11, 1920×1080 windowed, 60 Hz, VSync off, no mods. Two saves (`base_2200`, `b46_2350`), each at speeds 3
+and 5. Two windows of about 10 seconds per cell. The bench DLL's `timings start` / `timings stop` timestamped
+each DXGI Present at entry, without reading back the image. The 48 windows covered 482.3 seconds, 10,212 frame
+intervals and 2,234 game days. fps is Present calls per second, not monitor scan-out. P95 and P99 are intervals
+in ms, pooled within a cell without joining frames across windows. The percentages count intervals, not time.
+
+A–E ran in one session per save, in order A C B E D / E D B C A. F was a separate load. No refresh override in
+any row. In order `frame_smoothing` / `tick_render_fps` / `render_cap_between_ticks`:
+
+- A: `-1 / 10 / 1` (old defaults). B: `-1 / 10 / 0` (cap inside ticks only).
+- C: `-1 / 0 / 0` (neither extra cap). D: `1 / 0 / 0` (force smoothing on). E: `0 / 0 / 0` (force it off).
+- F: game with the bench DLL only. Smoothing was on at load, and checked at each window boundary.
+
+| Save | Speed | Config | fps | P95 | P99 | ≥50 ms | ≥100 ms | ms/day |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| 2200 | 3 | A | 24.09 | 63.7 | 89.4 | 9.7% | 0.4% | 200.5 |
+| 2200 | 3 | B | 25.59 | 46.6 | 68.7 | 4.7% | 0.4% | 198.5 |
+| 2200 | 3 | C | 26.49 | 40.7 | 42.3 | 0.2% | 0.0% | 200.4 |
+| 2200 | 3 | D | 26.11 | 41.6 | 43.4 | 0.2% | 0.0% | 204.4 |
+| 2200 | 3 | E | 21.21 | 79.8 | 96.1 | 25.8% | 0.9% | 201.4 |
+| 2200 | 3 | F | 26.57 | 40.2 | 53.5 | 1.3% | 0.2% | 201.3 |
+| 2200 | 5 | A | 21.96 | 63.4 | 90.0 | 23.6% | 0.7% | 104.6 |
+| 2200 | 5 | B | 22.69 | 62.4 | 92.8 | 17.5% | 0.9% | 125.6 |
+| 2200 | 5 | C | 25.83 | 41.9 | 45.8 | 0.8% | 0.0% | 108.4 |
+| 2200 | 5 | D | 25.51 | 42.1 | 60.4 | 1.4% | 0.0% | 116.7 |
+| 2200 | 5 | E | 18.52 | 82.0 | 150.5 | 42.6% | 2.7% | 109.5 |
+| 2200 | 5 | F | 25.73 | 41.5 | 43.9 | 0.0% | 0.0% | 109.4 |
+| 2350 | 3 | A | 15.17 | 106.6 | 174.6 | 55.3% | 17.1% | 455.4 |
+| 2350 | 3 | B | 16.73 | 102.7 | 134.6 | 44.0% | 12.5% | 436.6 |
+| 2350 | 3 | C | 21.77 | 56.0 | 99.5 | 8.7% | 1.1% | 489.5 |
+| 2350 | 3 | D | 22.86 | 50.0 | 79.2 | 4.8% | 0.7% | 445.3 |
+| 2350 | 3 | E | 9.88 | 235.2 | 376.5 | 63.4% | 27.8% | 460.9 |
+| 2350 | 3 | F | 21.91 | 58.4 | 122.9 | 9.1% | 1.6% | 542.7 |
+| 2350 | 5 | A | 14.86 | 105.8 | 142.8 | 61.9% | 17.4% | 428.2 |
+| 2350 | 5 | B | 16.82 | 104.7 | 146.3 | 42.0% | 12.1% | 418.5 |
+| 2350 | 5 | C | 22.69 | 50.6 | 96.0 | 5.7% | 1.1% | 417.8 |
+| 2350 | 5 | D | 23.44 | 51.5 | 96.3 | 5.5% | 0.8% | 372.1 |
+| 2350 | 5 | E | 9.51 | 214.7 | 477.8 | 78.0% | 35.6% | 318.8 |
+| 2350 | 5 | F | 22.60 | 51.2 | 106.8 | 6.2% | 1.1% | 477.2 |
+
+At speed 5 in 2350 the old caps reduced 22.69 fps to 14.86 and put 52 of 299 intervals at or above 100 ms
+instead of 5 of 455. Removing both caps improved fps and P95 in all four cases. That is why the extra limits
+are now opt-in. The two short windows per configuration and other CPU work on this machine do not establish
+a consistent effect on ms/day. Even C and D, with the same effective settings, differ by 46 ms/day in that case.
+
+Three things determine the spacing here:
+
+1. On this machine the game read `refreshRate=60`, `refreshCap=0`. Its shared refresh test uses
+   `min(max(30, refreshRate), max(30, refreshCap))`, i.e. 30 Hz. With the 1 ms allowance it waits about
+   32.3 ms from the **end** of the previous Present before starting another draw. This is not a 30 fps guarantee.
+2. The main thread also runs the simulation. It can insert frames only where the engine checks for them.
+   Long stretches without such checks still cause long gaps. Turning off smoothing made these worse.
+3. The plugin's optional cap drops inserted `RenderFrame` calls, not ordinary outer draws. In a separate late-game
+   speed-5 timing, the old limits allowed 8.79 inserted frames/s inside ticks and 0.19 between ticks, plus 6.62
+   ordinary draws/s. That is why the result was not a hard 10 fps limit.
+
+### Changing the refresh timer (`render_rate`, Stellaris 4.6.2)
+
+A second run on those two saves with the same display settings, no mods, smoothing left on (`-1`).
+Here **A** is the engine timer (`render_rate=0`), **B** 60 Hz (new default), **C** 120 Hz, **D** 60 Hz with the old
+`tick_render_fps=10`, `render_cap_between_ticks=1` limits. A–C have neither extra limit.
+Within each save and speed, four rounds in order ABDC / BCAD / CDBA / DACB. Each window targeted
+60 days in 2200 at speed 3, 90 at speed 5 and 30 in 2350 at either speed. The 64 windows covered
+3,361 game days and 29,900 Present intervals. Other CPU work varied during these tests, so compare
+configurations within a run, not absolute times across runs.
+
+The first four measures use the whole window. The last four use `phase_profile` on complete days strictly
+inside each window: inserted frames (`RenderFrame` inside and between ticks), time per insertion, their share
+of the main thread's elapsed time, and exclusive simulation time (tick, micro, daily, monthly, yearly, AI).
+The last column excludes inserted frames. All times in ms.
+
+| Save | Speed | Config | fps | P95 | ≥100 ms | ms/day | Inserted/s | ms/insert | Share | Sim/day |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2200 | 3 | A | 27.78 | 38.0 | 0.00% | 199.5 | 9.87 | 4.31 | 4.3% | 54.7 |
+| 2200 | 3 | B | 52.00 | 21.3 | 0.00% | 199.4 | 18.90 | 4.33 | 8.2% | 51.8 |
+| 2200 | 3 | C | 91.60 | 12.8 | 0.00% | 199.8 | 37.03 | 4.33 | 16.0% | 51.7 |
+| 2200 | 3 | D | 47.48 | 33.1 | 0.09% | 199.1 | 6.78 | 4.39 | 3.0% | 52.4 |
+| 2200 | 5 | A | 27.16 | 38.9 | 0.00% | 72.8 | 22.88 | 4.05 | 9.3% | 50.9 |
+| 2200 | 5 | B | 50.18 | 21.3 | 0.00% | 77.2 | 41.98 | 3.91 | 16.4% | 50.1 |
+| 2200 | 5 | C | 85.28 | 13.3 | 0.00% | 97.3 | 72.03 | 4.07 | 29.3% | 52.9 |
+| 2200 | 5 | D | 36.71 | 45.7 | 0.43% | 69.6 | 8.80 | 3.95 | 3.5% | 49.5 |
+| 2350 | 3 | A | 24.16 | 49.0 | 0.67% | 311.1 | 22.46 | 6.65 | 14.9% | 225.0 |
+| 2350 | 3 | B | 40.95 | 28.4 | 0.48% | 338.6 | 38.96 | 6.39 | 24.9% | 223.5 |
+| 2350 | 3 | C | 66.06 | 18.9 | 0.13% | 398.1 | 63.91 | 6.02 | 38.5% | 213.8 |
+| 2350 | 3 | D | 23.52 | 101.0 | 6.12% | 277.7 | 9.19 | 7.05 | 6.5% | 220.7 |
+| 2350 | 5 | A | 24.54 | 45.4 | 0.44% | 311.7 | 22.65 | 6.63 | 15.0% | 230.5 |
+| 2350 | 5 | B | 41.12 | 28.8 | 0.29% | 354.2 | 38.18 | 6.59 | 25.1% | 234.9 |
+| 2350 | 5 | C | 65.22 | 19.8 | 0.00% | 438.7 | 60.48 | 6.47 | 39.1% | 229.9 |
+| 2350 | 5 | D | 23.29 | 100.9 | 6.76% | 285.8 | 9.01 | 7.47 | 6.7% | 220.7 |
+
+At speed 3 in 2200, all four held about 200 ms/day. At speed 5 in 2350, B cost 42.5 ms/day more than A
+(paired differences by round: +20.1, +34.8, +58.1, +57.2); C cost 127.0 ms/day more. Inserted frames alone
+took 46.7, 90.8 and 174.2 ms/day in A, B and C. Raising the timer improved P95 but did not eliminate stalls:
+B's longest gap at speed 3 in 2350 was 660 ms. D saved time compared with B but restored long gaps.
+
+**Default: 60 Hz (B), with both extra caps off.** This prioritizes smooth motion while watching the map.
+At speed 3 in 2200, 27.8 fps became 52.0 without a measurable change in ms/day. At speed 5 in 2350,
+24.5 fps became 41.1 for about 14% more time per game day. The 120 Hz setting reached 65.2 fps there
+but cost about 41% more time per day than A. Higher rates and following the display (`-1`) are opt-in.
+Use `render_rate=0` to prioritize simulation speed.
 
 ## The GUI caches (`ui_power_cache`, `fleet_upgrade_cache`, `cursor_path_cache`, `tooltip_cache`)
 

@@ -169,12 +169,14 @@ struct Settings {
     // Save files: the text put into the memory file without the engine's per-token temporaries, virtual size query,
     // append and runtime memcpy (perf_writer.hpp); same bytes
     bool save_fast_writer = true;
-    // Frame rate cap for frames drawn in the middle of a tick (frame smoothing); 0 = the game's own rate (perf_render.hpp)
-    int tick_render_fps = 10;
+    // In-game display timer, not a change to the saved graphics settings. -1 = refreshRate, 0 = engine.
+    int render_rate = 60;
+    // Optional extra cap for frames drawn in the middle of a tick (frame smoothing); 0 = no extra cap.
+    int tick_render_fps = 0;
     // Logs how often the engine's frame function runs against the ticks (perf_ui.hpp); measurement only
     bool ui_probe = false;
     // Also apply the tick_render_fps cap to the frames drawn between ticks while the simulation runs (perf_ui.hpp)
-    bool render_cap_between_ticks = true;
+    bool render_cap_between_ticks = false;
     // Per-game-day timing of the engine's phases by kind of day, written to logs\stellaris_perf_phases.json
     // (perf_phase.hpp; bench\scripts\phase_report.py prints it); measurement only
     bool phase_profile = false;

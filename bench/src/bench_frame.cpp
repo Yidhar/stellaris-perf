@@ -146,13 +146,15 @@ std::string Status() {
     const bool in_game = idler && state && ReadU32((uintptr_t)state + sdk::rt::CGameState_date_hours, &hours) &&
                          ReadU32((uintptr_t)idler + sdk::rt::CInGameIdler_speed, &speed) &&
                          ReadU32((uintptr_t)idler + sdk::rt::CInGameIdler_paused, &paused_word);
-    char buf[256];
+    char buf[384];
     snprintf(buf, sizeof(buf),
              "{\"ok\":true,\"in_game\":%s,\"hours\":%u,\"day\":%u,\"paused\":%s,\"speed\":%u,\"frames\":%llu,\"t\":%.6f,"
-             "\"saved_random\":%s,\"hovered\":%s,\"mouse\":%s}",
+             "\"saved_random\":%s,\"hovered\":%s,\"mouse\":%s,\"smooth\":%u,\"ticks_per_turn\":%d,\"tid\":%lu}",
              in_game ? "true" : "false", hours, hours / 24, (paused_word & 0xFF) ? "true" : "false", speed,
              (unsigned long long)g_frames.load(), Now(), g_use_saved_random && *g_use_saved_random ? "true" : "false",
-             HoveredObject() ? "true" : "false", g_mouse_on.load() ? "true" : "false");
+             HoveredObject() ? "true" : "false", g_mouse_on.load() ? "true" : "false",
+             (unsigned)*(const uint8_t*)(g_base + sdk::glob::g_bFrameSmoothing),
+             *(const int*)(g_base + sdk::glob::g_nTicksPerTurn), GetCurrentThreadId());
     return buf;
 }
 
@@ -239,6 +241,41 @@ bool CallSelect(void* idler, void* fleet) {
 }
 
 std::string Error(const char* what) { return std::string("{\"ok\":false,\"error\":\"") + what + "\"}"; }
+
+// Present thread only. Unlike trace, no throttling, GPU readback, formatting or I/O during capture.
+// "timings start" through "timings stop", inclusive: [QPC seconds, game hours, paused].
+struct Stamp { double t; uint32_t hours, paused; };
+constexpr size_t kMaxStamps = 32768;
+Stamp g_stamps[kMaxStamps];
+size_t g_stamp_count = 0;
+bool g_timing = false;
+double g_present_time = 0;
+
+void StampFrame() {
+    if (g_stamp_count == kMaxStamps) return;
+    void* state = GameState();
+    void* idler = Idler();
+    uint32_t hours = 0, paused = 1;
+    if (state) ReadU32((uintptr_t)state + sdk::rt::CGameState_date_hours, &hours);
+    if (idler) ReadU32((uintptr_t)idler + sdk::rt::CInGameIdler_paused, &paused);
+    g_stamps[g_stamp_count++] = {g_present_time, hours, paused & 1u};
+}
+
+std::string StopTimings() {
+    if (!g_timing) return Error("timings not started");
+    g_timing = false;
+    if (g_stamp_count == kMaxStamps) return Error("timings buffer full");
+    std::string out = Status();
+    out.pop_back();
+    out += ",\"stamps\":[";
+    for (size_t i = 0; i < g_stamp_count; ++i) {
+        const auto& s = g_stamps[i];
+        char row[64];
+        snprintf(row, sizeof row, "%s[%.7f,%u,%u]", i ? "," : "", s.t, s.hours, s.paused);
+        out += row;
+    }
+    return out + "]}";
+}
 
 // ---- frame trace: what the game itself drew, read from its back buffer ----------------------
 
@@ -404,6 +441,14 @@ std::string Run(const std::string& line) {
     const int n = sscanf(line.c_str(), "%31s %d", cmd, &arg);
     if (n < 1) return Error("empty command");
     if (!strcmp(cmd, "status")) return Status();
+    if (!strcmp(cmd, "timings")) {
+        if (line == "timings stop") return StopTimings();
+        if (line != "timings start") return Error("use timings start or timings stop");
+        g_timing = true;
+        g_stamp_count = 0;
+        StampFrame();
+        return Status();
+    }
     if (!strcmp(cmd, "saved_random")) {
         if (n < 2) return Error("missing argument");
         if (!g_use_saved_random) return Error("UseSavedRandom not found in this exe");
@@ -490,6 +535,8 @@ void DrainTasks() {
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* swap_chain, UINT sync_interval, UINT flags) {
     g_in_present.fetch_add(1);
     g_frames.fetch_add(1, std::memory_order_relaxed);
+    g_present_time = Now();
+    if (g_timing) StampFrame();
     DrainTasks();
     if (g_trace) TraceFrame(swap_chain);
     const HRESULT hr = g_orig_present(swap_chain, sync_interval, flags);

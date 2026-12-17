@@ -62,14 +62,18 @@ namespace rt {
     inline constexpr std::ptrdiff_t CGameDatabaseObject_key = 0x10;
     inline constexpr std::ptrdiff_t CGameDatabaseObject_removed = 0x71;
     inline constexpr std::ptrdiff_t CGameDatabase_objects = 0x50;
+    inline constexpr std::ptrdiff_t CGameIdler_graphics = 0xE8;
     inline constexpr std::ptrdiff_t CGameIdler_gui = 0xF0;
     inline constexpr std::ptrdiff_t CGameIdler_input = 0xF8;
     inline constexpr std::ptrdiff_t CGameState_date_hours = 0xC0;
+    inline constexpr std::ptrdiff_t CGraphics_last_present = 0xD8;
+    inline constexpr std::ptrdiff_t CGraphics_settings = 0x70;
     inline constexpr std::ptrdiff_t CGui_hovered_object = 0x180;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_dynamic_size = 0x248;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_flag = 0x220;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_vt_GetFlags = 0xF8;
     inline constexpr std::ptrdiff_t CInGameIdler_paused = 0x594;
+    inline constexpr std::ptrdiff_t CInGameIdler_render_rate_floor = 0x1E;
     inline constexpr std::ptrdiff_t CInGameIdler_speed = 0x590;
     inline constexpr std::ptrdiff_t CMemoryFile_blob = 0x80;
     inline constexpr std::ptrdiff_t CMemoryFile_pos = 0x94;
@@ -214,9 +218,11 @@ namespace fn {
     inline constexpr uintptr_t CGameState_MicroUpdate = 0x2EF750;
     inline constexpr uintptr_t CGameState_MonthlyUpdate = 0x2FE420;
     inline constexpr uintptr_t CGameState_ProcessAI = 0x3015A0;
+    inline constexpr uintptr_t CGameState_RenderFrame = 0x2E8420;
     inline constexpr uintptr_t CGameState_UpdateShipParallel = 0x2EF450;
     inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FFD60;
     inline constexpr uintptr_t CHasFlagTrigger_ActualEvaluate = 0x1B108C0;
+    inline constexpr uintptr_t CInGameIdler_IsRenderNeeded = 0xA44970;
     inline constexpr uintptr_t CInGameIdler_SaveGame = 0xA43E20;
     inline constexpr uintptr_t CInGameIdler_Select = 0xA33670;
     inline constexpr uintptr_t CInGameIdler_SetGameSpeed = 0xA44830;
@@ -300,6 +306,8 @@ namespace site {
     inline constexpr uintptr_t CCountry_InvalidateRelayNetworkModifier_InvalidateChildren = 0x5D7A26;
     inline constexpr uintptr_t CFleetActionUpgradeButton_IsValid_CanAffordUpgrade = 0x16D6681;
     inline constexpr uintptr_t CGalacticObjectMapIcon_UpdateHoverIndicator_CalcCanMoveTo = 0x1797003;
+    inline constexpr uintptr_t CGameState_IsRenderFrameNeeded_CheckRefresh = 0x2E83C5;
+    inline constexpr uintptr_t CInGameIdler_RenderInternal_CheckRefresh = 0xA3B194;
     inline constexpr uintptr_t CInGameIdler_UpdateCursor_CalcCanMoveTo = 0xA378E3;
     inline constexpr uintptr_t CLogger_FormatLine_NewlineReplace = 0x1D03738;
     inline constexpr uintptr_t CModifierNodeBase_Invalidate_AddInvalid = 0x2D408E;
@@ -319,6 +327,10 @@ namespace site {
 namespace ent {
 namespace CFleet {
     inline constexpr std::ptrdiff_t ships = 0x320;  // tok 0x2c38 ref_array<unsigned_int>  [check: positional]
+}
+namespace CGraphicsSettings {
+    inline constexpr std::ptrdiff_t refreshRate = 0x134;  // tok 0x60 i32
+    inline constexpr std::ptrdiff_t refreshCap = 0x138;  // tok 0x4b3 i32
 }
 namespace CPlanet {
     inline constexpr std::ptrdiff_t colony = 0xE0;  // tok 0x396e ref<CColony> via CColonyCarrier
