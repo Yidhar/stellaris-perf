@@ -199,7 +199,7 @@ namespace fn {
     inline constexpr uintptr_t CColony_CalculateModifier = 0xED3F00;
     inline constexpr uintptr_t CColony_InvalidateModifier = 0xED35F0;
     inline constexpr uintptr_t CColony_MicroUpdateCachedValues = 0xEFEBE0;
-    inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEEB080;
+    inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEEB840;
     inline constexpr uintptr_t CContextTrigger_Evaluate = 0x1AFF860;
     inline constexpr uintptr_t CCountry_CalcOurOpinionOfOther = 0x7D7010;
     inline constexpr uintptr_t CCountry_GetLatestShipDesign = 0x7E0A30;

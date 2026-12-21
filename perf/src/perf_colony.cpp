@@ -89,7 +89,7 @@ constexpr ptrdiff_t kNodeDirty = sdk::rt::CModifierNode_dirty;  // CModifierNode
 
 using NodeFn = uint64_t (*)(void*);
 using CachedFn = uint64_t (*)(void*, void*);
-using MonthlyFn = uint64_t (*)(void*, void*, void*, void*, uint64_t, uint64_t, uint64_t, uint64_t);
+using MonthlyFn = void (*)(void* colony, const void* demography, const int* counts);
 NodeFn g_orig_update = nullptr;
 NodeFn g_clear = nullptr;
 CachedFn g_orig_cached = nullptr;
@@ -109,6 +109,7 @@ thread_local int t_pending_count = 0;
 thread_local void* t_pending[kMaxPending];    // pop-group nodes whose refresh was skipped
 
 std::atomic<uint64_t> g_passes{ 0 }, g_batched{ 0 }, g_skipped{ 0 }, g_flushes_held{ 0 }, g_frozen_reads{ 0 };
+std::atomic<uint64_t> g_serial_qpc{ 0 }, g_outside_pass{ 0 };
 
 // The pop-job pass in progress (main thread only; perf_jobs opens it around every UpdatePopJobs pass)
 uintptr_t g_jobs_sites[kJobsSites];
@@ -296,17 +297,28 @@ void Refresh(void* colony) {
     if (g_orig_cached(colony, c + kColonyModifier) & 0xFF) g_invalidate(colony);
 }
 
-uint64_t MonthlyDetour(void* colony, void* a, void* b, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
+void MonthlyDetour(void* colony, const void* demography, const int* counts) {
+    // Only the tick thread inside the monthly update can defer these refreshes.
+    // A daily pass, a missing phase hook or a re-entrant call must never open a new window.
+    const auto* shared = Shared();
+    if (t_colony || !OnTickThread() || !shared || !shared->monthly_active ||
+        shared->monthly_tid != GetCurrentThreadId()) {
+        g_outside_pass.fetch_add(1, std::memory_order_relaxed);
+        return g_orig_monthly(colony, demography, counts);
+    }
     const int mode = g_mode.load(std::memory_order_relaxed);
-    if (mode == 0 || t_colony) return g_orig_monthly(colony, a, b, d, e, f, g, h);
-    t_colony = colony;
-    t_mode = mode;
-    t_colony_dirty = false;
-    t_pending_count = 0;
+    // Include the final replay in the timer. Count the same window in mode 0 for comparison.
+    const uint64_t start = Now();
+    if (mode != 0) {
+        t_colony = colony;
+        t_mode = mode;
+        t_colony_dirty = false;
+        t_pending_count = 0;
+    }
     g_passes.fetch_add(1, std::memory_order_relaxed);
-    const uint64_t r = g_orig_monthly(colony, a, b, d, e, f, g, h);
+    g_orig_monthly(colony, demography, counts);
     t_colony = nullptr;  // the refreshes below must run for real
-    if (t_colony_dirty || t_pending_count) {
+    if (mode != 0 && (t_colony_dirty || t_pending_count)) {
         // the one refresh that replaces the skipped ones, in the engine's own order
         for (int i = 0; i < t_pending_count; ++i) g_orig_update(t_pending[i]);
         if (t_colony_dirty) Refresh(colony);
@@ -315,7 +327,7 @@ uint64_t MonthlyDetour(void* colony, void* a, void* b, void* d, uint64_t e, uint
         if (mode == 2) g_invalidate(colony);
         g_batched.fetch_add(1, std::memory_order_relaxed);
     }
-    return r;
+    g_serial_qpc.fetch_add(Now() - start, std::memory_order_relaxed);
 }
 
 bool CallsTo(uintptr_t at, uintptr_t target) {
@@ -463,10 +475,11 @@ bool Installed() { return g_installed; }
 
 std::string Stats() {
     if (!g_installed) return "colony_monthly_batch=unavailable";
-    char buf[200];
-    snprintf(buf, sizeof buf, "colony_monthly_batch=%d(passes=%llu batched=%llu skipped=%llu flushes_held=%llu frozen_reads=%llu)",
+    char buf[300];
+    snprintf(buf, sizeof buf, "colony_monthly_batch=%d(passes=%llu batched=%llu skipped=%llu flushes_held=%llu frozen_reads=%llu serial_ms=%.3f outside=%llu)",
              g_mode.load(), (unsigned long long)g_passes.load(), (unsigned long long)g_batched.load(),
-             (unsigned long long)g_skipped.load(), (unsigned long long)g_flushes_held.load(), (unsigned long long)g_frozen_reads.load());
+             (unsigned long long)g_skipped.load(), (unsigned long long)g_flushes_held.load(), (unsigned long long)g_frozen_reads.load(),
+             (double)g_serial_qpc.load() * g_qpc_us / 1000.0, (unsigned long long)g_outside_pass.load());
     std::string out(buf);
     if (!g_jobs_installed) return out + " | pop_jobs_node_batch=unavailable";
     const uint64_t passes = g_jobs_passes.load();
