@@ -1,6 +1,7 @@
 """Restarts Stellaris straight into a save and prepares it for a benchmark, without the menus.
 
     python game_session.py load <save name> [--folder "15_-1971600504"] [--mods none|<file>|<list>] [--timeout 400]
+    python game_session.py load --menu [--mods <file>] [--no-perf]  # new campaign through the bridge
     python game_session.py close          # close the game `load` started and put the user's files back
     python game_session.py restore        # put the user's continue_game.json and dlc_load.json back
 
@@ -23,6 +24,7 @@ import ctypes
 import ctypes.wintypes as w
 
 import dllctl
+import heavy46_setup
 from benchlib import Bench, PerfStats, game_pids, require_game_dir, stellaris_data_dir
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -179,6 +181,7 @@ def restore():
             shutil.copyfile(backup, path)
             os.remove(backup)
             print(f"restored {path}")
+    heavy46_setup.restore(DOCS)
 
 
 def wait_started(proc_alive, t0, deadline):
@@ -200,14 +203,30 @@ def wait_started(proc_alive, t0, deadline):
         time.sleep(0.5)
 
 
-def load(name, folder, timeout, fleet_manager=False, mods=None, perf=True):
-    close_game()
-    point_continue_at(folder, name)
-    if mods is not None:
-        set_mods(read_mods(mods))
+def load(name, folder, timeout, fleet_manager=False, mods=None, perf=True, menu=False):
+    if menu:
+        if game_pids() or any(os.path.exists(p) for p in (PID_FILE, BACKUP, DLC_BACKUP)):
+            raise SystemExit("A game or unfinished benchmark session exists; refusing to start another")
+        # The first save in a new campaign rewrites Continue even if the menu start does not.
+        if os.path.exists(CONTINUE):
+            shutil.copyfile(CONTINUE, BACKUP)
+    else:
+        close_game()
+        point_continue_at(folder, name)
     game = require_game_dir()
+    if mods is not None:
+        selected = read_mods(mods)
+        try:
+            heavy46_setup.stage(selected, game, DOCS)
+            set_mods(selected)
+        except BaseException:
+            restore()
+            raise
     t0 = time.time()
-    proc = subprocess.Popen([os.path.join(game, "stellaris.exe"), "-dx11", "--continuelastsave"], cwd=game,
+    args = [os.path.join(game, "stellaris.exe"), "-dx11"]
+    if not menu:
+        args.append("--continuelastsave")
+    proc = subprocess.Popen(args, cwd=game,
                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
     pid = proc.pid
     with open(PID_FILE, "w", encoding="ascii") as f:
@@ -219,6 +238,11 @@ def load(name, folder, timeout, fleet_manager=False, mods=None, perf=True):
     wait_started(lambda: proc.poll() is None, t0, deadline)
     print(f"startup {time.time() - t0:.1f} s")
     time.sleep(2)
+    if menu:
+        # The new-game bridge drives Present. Do not stack the bench DLL's
+        # vtable patch on the same swap chain (overlay recursion).
+        print(f"started at the menu: pid {pid}; verify get_screen before starting a game")
+        return
     if not dllctl.load(pid, "bench"):
         raise SystemExit("could not load bench")
     bench = Bench(tries=200)
@@ -259,6 +283,7 @@ def main():
                     help="the playset of this start: none, a file with mod descriptors, or mod/a.mod,mod/b.mod "
                          "(default: dlc_load.json as it is)")
     ap.add_argument("--no-perf", action="store_true", help="do not load stellaris_perf.dll (the bench DLL alone)")
+    ap.add_argument("--menu", action="store_true", help="load without a save; stop at the menu for a new game")
     a = ap.parse_args()
     if a.action == "restore":
         restore()
@@ -267,9 +292,11 @@ def main():
         close_game()
         restore()
         return 0
-    if not a.name:
+    if a.menu and (a.name or a.fleet_manager):
+        ap.error("--menu takes no save name or --fleet-manager")
+    if not a.name and not a.menu:
         raise SystemExit("load needs a save name")
-    load(a.name, a.folder, a.timeout, a.fleet_manager, a.mods, not a.no_perf)
+    load(a.name, a.folder, a.timeout, a.fleet_manager, a.mods, not a.no_perf, menu=a.menu)
     return 0
 
 
