@@ -41,13 +41,24 @@ namespace db {
 }  // namespace db
 
 namespace rt {
+    inline constexpr std::ptrdiff_t AStarNode_cost = 0x10;
+    inline constexpr std::ptrdiff_t AStarNode_method = 0x18;
+    inline constexpr std::ptrdiff_t AStarNode_prev = 0x8;
+    inline constexpr std::ptrdiff_t AStarNode_system = 0x0;
+    inline constexpr std::ptrdiff_t BypassIds_count = 0x14;
+    inline constexpr std::ptrdiff_t BypassIds_data = 0x8;
+    inline constexpr std::ptrdiff_t BypassPredicate_checksum = 0x2557F4E4;
+    inline constexpr std::ptrdiff_t BypassPredicate_prefix = 0x9;
+    inline constexpr std::ptrdiff_t BypassPredicate_size = 0x4C;
     inline constexpr std::ptrdiff_t CBlob_capacity = 0x10;
     inline constexpr std::ptrdiff_t CBlob_data = 0x8;
     inline constexpr std::ptrdiff_t CBlob_size = 0x14;
+    inline constexpr std::ptrdiff_t CBypass_id = 0x8;
     inline constexpr std::ptrdiff_t CColony_flags = 0x1210;
     inline constexpr std::ptrdiff_t CColony_flags_clear_node_bit = 0x2;
     inline constexpr std::ptrdiff_t CColony_modifier = 0x170;
     inline constexpr std::ptrdiff_t CColony_modifier_node = 0x120;
+    inline constexpr std::ptrdiff_t CCountry_id = 0x20;
     inline constexpr std::ptrdiff_t CEventScope_event_targets = 0x48;
     inline constexpr std::ptrdiff_t CEventScope_from = 0x38;
     inline constexpr std::ptrdiff_t CEventScope_id = 0x10;
@@ -60,6 +71,7 @@ namespace rt {
     inline constexpr std::ptrdiff_t CFleetManagerView_reinforce_due = 0x32F0;
     inline constexpr std::ptrdiff_t CFleet_id = 0x30;
     inline constexpr std::ptrdiff_t CFleet_selectable = 0x18;
+    inline constexpr std::ptrdiff_t CGalacticObject_id = 0x8;
     inline constexpr std::ptrdiff_t CGameDatabaseObject_key = 0x10;
     inline constexpr std::ptrdiff_t CGameDatabaseObject_removed = 0x71;
     inline constexpr std::ptrdiff_t CGameDatabase_objects = 0x50;
@@ -166,6 +178,9 @@ namespace rt {
     inline constexpr std::ptrdiff_t SArgumentData_start = 0x30;
     inline constexpr std::ptrdiff_t SDatabaseObjectReference_owner = 0x60;
     inline constexpr std::ptrdiff_t SDatabaseObjectReference_size = 0xA8;
+    inline constexpr std::ptrdiff_t SDistanceJumpInfo_cost = 0x0;
+    inline constexpr std::ptrdiff_t SDistanceJumpInfo_jumps = 0x8;
+    inline constexpr std::ptrdiff_t SFleetPathfindData_bytes = 0x20;
     inline constexpr std::ptrdiff_t SLatestShipDesign_size = 0x8;
     inline constexpr std::ptrdiff_t TPdxRefDatabase_capacity = 0x20;
     inline constexpr std::ptrdiff_t TPdxRefDatabase_slot_object = 0x8;
@@ -195,14 +210,17 @@ namespace vt {
 
 namespace fn {
     inline constexpr uintptr_t Application_Update = 0x1C0FE90;
+    inline constexpr uintptr_t BypassIds_Contains = 0x6F3040;
     inline constexpr uintptr_t CAndTrigger_ActualEvaluate = 0x3DE720;
     inline constexpr uintptr_t CColony_CalculateModifier = 0xED3F00;
     inline constexpr uintptr_t CColony_InvalidateModifier = 0xED35F0;
     inline constexpr uintptr_t CColony_MicroUpdateCachedValues = 0xEFEBE0;
     inline constexpr uintptr_t CColony_MonthlyUpdateSerial = 0xEEB840;
     inline constexpr uintptr_t CContextTrigger_Evaluate = 0x1AFF860;
+    inline constexpr uintptr_t CCountry_BypassDistance = 0x83C920;
     inline constexpr uintptr_t CCountry_CalcOurOpinionOfOther = 0x7D7010;
     inline constexpr uintptr_t CCountry_GetLatestShipDesign = 0x7E0A30;
+    inline constexpr uintptr_t CCountry_UpdateBorderDistancePair = 0x76BA20;
     inline constexpr uintptr_t CDeferredResolver_Register = 0x1D7D0B0;
     inline constexpr uintptr_t CDeferredResolver_Unregister = 0x1D7D380;
     inline constexpr uintptr_t CEconomicUnitBase_ApplyGlobalMultModifiers_Upkeep = 0x463690;
@@ -219,11 +237,13 @@ namespace fn {
     inline constexpr uintptr_t CFleet_DeadShipArray = 0xD85830;
     inline constexpr uintptr_t CGameIdler_DrawStep = 0x3D0E00;
     inline constexpr uintptr_t CGameIdler_Idle = 0x3CFB90;
+    inline constexpr uintptr_t CGameState_CalcBorders = 0x2F0B40;
     inline constexpr uintptr_t CGameState_DailyUpdate = 0x2F9AC0;
     inline constexpr uintptr_t CGameState_HandleTurnTick = 0x2EE290;
     inline constexpr uintptr_t CGameState_MicroUpdate = 0x2EF750;
     inline constexpr uintptr_t CGameState_MonthlyUpdate = 0x2FE420;
     inline constexpr uintptr_t CGameState_ProcessAI = 0x3015A0;
+    inline constexpr uintptr_t CGameState_RecalculateCachedData = 0x2F45A0;
     inline constexpr uintptr_t CGameState_RenderFrame = 0x2E8420;
     inline constexpr uintptr_t CGameState_UpdateShipParallel = 0x2EF450;
     inline constexpr uintptr_t CGameState_YearlyUpdate = 0x2FFD60;
@@ -293,6 +313,11 @@ namespace fn {
     inline constexpr uintptr_t CWriter_WriteIndent = 0x1D716E0;
     inline constexpr uintptr_t CWriter_WriteString = 0x1D711C0;
     inline constexpr uintptr_t CWriter_WriteTokenText = 0x183130;
+    inline constexpr uintptr_t CountryBypass_Finish = 0x84D920;
+    inline constexpr uintptr_t CountryBypass_Search = 0x841CF0;
+    inline constexpr uintptr_t Diplomacy_CalcBorderDistanceBetween = 0xBC5940;
+    inline constexpr uintptr_t FleetBypass_Finish = 0xF89740;
+    inline constexpr uintptr_t FleetBypass_Search = 0xF83CF0;
     inline constexpr uintptr_t GetDynamicFlag = 0xB06B00;
     inline constexpr uintptr_t Gui_Update = 0x1DCF320;
     inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate = 0xF6F850;
@@ -326,6 +351,12 @@ namespace site {
     inline constexpr uintptr_t CShipUpdateParallelFunc_Poll = 0x352DB5;
     inline constexpr uintptr_t CTooltipManager_Update_BuildToolTip = 0x114C376;
     inline constexpr uintptr_t CTooltipManager_Update_GetHandler = 0x114C306;
+    inline constexpr uintptr_t CountryBypass_Connected = 0x84E097;
+    inline constexpr uintptr_t CountryBypass_Materialize = 0x84271F;
+    inline constexpr uintptr_t CountryBypass_SourceUsable = 0x84E0B7;
+    inline constexpr uintptr_t CountryBypass_TargetUsable = 0x84E0D1;
+    inline constexpr uintptr_t FleetBypass_Connected = 0xF89931;
+    inline constexpr uintptr_t FleetBypass_Materialize = 0xF8470E;
     inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_0 = 0xF6F80E;
     inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_1 = 0xF6F836;
     inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_0 = 0xF6FA39;
@@ -338,6 +369,9 @@ namespace site {
 }  // namespace site
 
 namespace ent {
+namespace CCountry {
+    inline constexpr std::ptrdiff_t usable_bypasses = 0x3970;  // tok 0x3c7b ref_array<TPdxRef<CBypass>>
+}
 namespace CFleet {
     inline constexpr std::ptrdiff_t ships = 0x320;  // tok 0x2c38 ref_array<unsigned_int>  [check: positional]
 }

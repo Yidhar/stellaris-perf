@@ -158,6 +158,8 @@ struct Settings {
     // once, instead of the engine's Evaluate / IsScopeOk / ActualEvaluate calls per node (perf_trigger.hpp); same
     // results. 0 off, 1 on, 2 verify (every tree also evaluated by the engine, the answers compared)
     int trigger_eval = 1;
+    int gateway_index = 1;   // 0 native, 1 search-local inverse ranks, 2 verify and return native
+    int gateway_profile = 0; // 1 histograms, 2 also record border queries
     // Micro update: on ticks with few fighting ships the per-ship step runs for those ships alone on the main thread,
     // with the random numbers the engine's batch would have given them, instead of a parallel-for over every ship of
     // the game (perf_ships.hpp); same results. 0 off, 1 on, 2 verify (the engine's ticks compared with the prediction)

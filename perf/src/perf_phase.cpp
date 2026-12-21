@@ -1,5 +1,6 @@
 #include "perf_phase.hpp"
 #include "perf_frame_wait.hpp"
+#include "perf_gateway.hpp"
 #include "perf_hooks.hpp"
 #include "perf_startup.hpp"
 #include "perf_shared.hpp"
@@ -189,6 +190,10 @@ uint64_t SessionUpdateDetour(void* session) {
 // xmm arguments and results pass through untouched.
 template <int P>
 uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
+    // The caller waits for its jobs before leaving the stage. Tag worker-side
+    // observations too (profiling only, never part of a simulation decision).
+    int prior_stage = 0;
+    if constexpr (P >= kMicro && P <= kAi) prior_stage = gateway::SetStage(P);
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
     const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
     if constexpr (P == kApp) startup::OnAppUpdate();  // the game start is over (perf_startup.hpp)
@@ -221,6 +226,7 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
         Exit(opened);
     }
     if constexpr (P == kGui2) EndWalk(kInputWalk, input_start);
+    if constexpr (P >= kMicro && P <= kAi) gateway::SetStage(prior_stage);
     if constexpr (P == kSave) {
         if (shared) InterlockedExchange((volatile LONG*)&shared->save_active, 0);
     }

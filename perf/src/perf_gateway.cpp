@@ -1,0 +1,519 @@
+#include "perf_gateway.hpp"
+#include "gateway_index.hpp"
+#include "perf_hooks.hpp"
+#include "perf_tweaks.hpp"
+#include "stellaris_sdk.hpp"
+
+#include <windows.h>
+#include <intrin.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <share.h>
+
+namespace perf::gateway {
+namespace {
+using u = uint64_t;
+using Id = uint32_t;
+using Counter = std::atomic<u>;
+using Ptr = void*;
+using Contains = bool (*)(const void*, const Id*);
+using CountrySearch = Ptr (*)(Ptr, Ptr, Ptr, Ptr, Ptr*, Ptr, Ptr);
+using FleetSearch = Ptr (*)(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr*);
+using CountryFinish = Ptr (*)(Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr);
+using FleetFinish = const void* (*)(Ptr, Ptr, Ptr);
+using Query = Ptr (*)(Ptr, Ptr, Ptr, Ptr);
+using Pair = void (*)(Ptr, Ptr, Ptr, Ptr);
+using Recalc = void (*)(Ptr);
+// The Windows callers may leave the last (unused) byte uninitialized.
+// Forward the raw register byte, never interpret it as a C++ bool.
+using CalcBorders = void (*)(Ptr, bool, bool, uint8_t);
+using Between = int (*)(Ptr, Ptr);
+CountrySearch country_search;
+FleetSearch fleet_search;
+CountryFinish country_finish;
+FleetFinish fleet_finish;
+Contains contains;
+Query query;
+Pair pair_fn;
+Recalc recalc;
+CalcBorders borders;
+Between between;
+uintptr_t image;
+bool installed;
+std::atomic<int> mode{0}, profile{0}, phase{0}, loading{0};
+std::atomic<unsigned> running{0};
+u frequency;
+constexpr int bins = 28;
+struct Timings {
+    Counter n{}, ticks{}, main{}, main_ticks{}, hit{}, fallback{}, hist[bins]{};
+    Counter checked{}, mismatch{}, failed{}, skip{}, max_ticks{};
+};
+Timings stats[2][3]; // distance / fleet, off / on / verify (first timed path only)
+Counter verify_first[2][2]{}, first_ticks[2][2]{};
+Counter load_calls{}, load_ticks{}, pair_calls{}, query_calls{}, pair_queries{}, pair_misses{};
+std::wstring dir;
+
+template<typename T> __forceinline T read(const void* p, ptrdiff_t off) {
+    T v;
+    memcpy(&v, static_cast<const uint8_t*>(p) + off, sizeof v);
+    return v;
+}
+inline u now() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+Id id(Ptr p, ptrdiff_t off) { return p ? read<Id>(p, off) : UINT32_MAX; }
+
+struct Search {
+    Ranks links, usable;
+    u hit, fallback;
+    void start() {
+        links.reset();
+        usable.reset();
+        hit = fallback = 0;
+    }
+};
+thread_local Search scratch{};
+thread_local Search* current;
+thread_local unsigned depth;
+thread_local bool optimized_first;
+
+struct Step {
+    Id system, method;
+    int64_t cost;
+    bool operator==(const Step&) const = default;
+};
+struct Solution {
+    std::vector<Step> steps;
+    bool reached = false, unavailable = false;
+    void take(const void* node) noexcept {
+        reached = true;
+        try {
+            for (; node; node = read<Ptr>(node, sdk::rt::AStarNode_prev)) {
+                steps.push_back({id(read<Ptr>(node, sdk::rt::AStarNode_system), sdk::rt::CGalacticObject_id),
+                                 read<Id>(node, sdk::rt::AStarNode_method), read<int64_t>(node, sdk::rt::AStarNode_cost)});
+            }
+        } catch (...) {
+            unavailable = true;  // never report a partial comparison as a pass
+        }
+    }
+};
+struct Verification {
+    bool fleet, shadow;
+    bool time_first = true;
+    u end = 0;
+    Solution ref, candidate;
+    Solution& selected() { return shadow ? candidate : ref; }
+};
+thread_local Verification* verification;
+
+// Only this finalizer publishes country-cache subpaths. Both passes run the
+// actual search. The trial materializes its sequence in private memory instead
+// of appending it to the engine's list or modifying the shared distance cache.
+Ptr FinishDistance(Ptr result, Ptr node, Ptr arg, Ptr path, Ptr unused, Ptr cache, Ptr lock) {
+    auto* v = verification;
+    if (v && !v->fleet && (uintptr_t)_ReturnAddress() == image + sdk::site::CountryBypass_Materialize + 5) {
+        if (v->time_first) v->end=now();
+        auto& sol = v->selected();
+        sol.take(node);
+        if (v->shadow) {
+            const auto cost = read<int64_t>(node, sdk::rt::AStarNode_cost);
+            const auto hops = static_cast<uint16_t>(sol.steps.size() - 1);
+            memcpy(static_cast<uint8_t*>(result) + sdk::rt::SDistanceJumpInfo_cost, &cost, sizeof cost);
+            memcpy(static_cast<uint8_t*>(result) + sdk::rt::SDistanceJumpInfo_jumps, &hops, sizeof hops);
+            return result;
+        }
+    }
+    return country_finish(result, node, arg, path, unused, cache, lock);
+}
+const void* FinishFleet(Ptr node, Ptr arg, Ptr path) {
+    auto* v = verification;
+    if (v && v->fleet && (uintptr_t)_ReturnAddress() == image + sdk::site::FleetBypass_Materialize + 5) {
+        if (v->time_first) v->end=now();
+        v->selected().take(node);
+        if (v->shadow) return static_cast<uint8_t*>(node) + sdk::rt::AStarNode_cost;
+    }
+    return fleet_finish(node, arg, path);
+}
+
+struct Request {
+    Ptr from, to, path, country, data, cache, lock;
+    uintptr_t caller;
+};
+void report(const Request& q, const Verification& v, const void* orig, const void* trial) {
+    auto* f = _wfsopen((dir + L"\\gateway_mismatches.txt").c_str(), L"a", _SH_DENYNO);
+    if (!f) { Log("gateway verify: mismatch; could not open diagnostic file"); return; }
+    fprintf(f, "request kernel=%s tid=%lu generation=%llu caller=%llx from=%u to=%u country=%u "
+            "from_ptr=%p to_ptr=%p path=%p owner=%p data=%p cache=%p lock=%p\n",
+            v.fleet ? "fleet" : "country", GetCurrentThreadId(), (unsigned long long)Generation(),
+            (unsigned long long)q.caller, id(q.from, sdk::rt::CGalacticObject_id), id(q.to, sdk::rt::CGalacticObject_id),
+            id(q.country, sdk::rt::CCountry_id), q.from, q.to, q.path, q.country, q.data, q.cache, q.lock);
+    if (v.fleet && q.data) {
+        fprintf(f, "SFleetPathfindData=");
+        for (ptrdiff_t i = 0; i < sdk::rt::SFleetPathfindData_bytes; ++i) fprintf(f,"%02x",read<uint8_t>(q.data,i));
+        fputc('\n', f);
+    }
+    for (int k = 0; k < 2; ++k) {
+        const auto& s = k ? v.candidate : v.ref;
+        const auto* r = k ? trial : orig;
+        fprintf(f, "%s cost=%lld hops=%u reached=%d path(goal to start):", k ? "candidate" : "engine",
+                (long long)read<int64_t>(r,sdk::rt::SDistanceJumpInfo_cost),
+                v.fleet ? 0u : (unsigned)read<uint16_t>(r,sdk::rt::SDistanceJumpInfo_jumps), (int)s.reached);
+        for (auto& step : s.steps) fprintf(f," %u:%u:%lld", step.system,step.method,(long long)step.cost);
+        fputc('\n',f);
+    }
+    fclose(f);
+}
+
+void record(Timings& s, u dt) {
+    s.n.fetch_add(1,std::memory_order_relaxed);
+    s.ticks.fetch_add(dt,std::memory_order_relaxed);
+    if (OnTickThread()) {
+        s.main.fetch_add(1,std::memory_order_relaxed);
+        s.main_ticks.fetch_add(dt,std::memory_order_relaxed);
+    }
+    auto high = s.max_ticks.load(std::memory_order_relaxed);
+    while (dt > high && !s.max_ticks.compare_exchange_weak(high,dt,std::memory_order_relaxed)) {}
+    unsigned long bin = 0;
+    if (dt) _BitScanReverse64(&bin,dt);
+    s.hist[bin >= bins ? bins-1 : bin].fetch_add(1,std::memory_order_relaxed);
+}
+
+// Binary records only during an explicitly requested border trace. Never share
+// a search answer between threads. Pair numbers serve only to join observations.
+struct Row {
+    u stamp, pair;
+    Id event, date, tid, stage, country, a, b, caller, batch, duration;
+};
+static_assert(sizeof(Row)==56);
+std::atomic<Id> batch{}, sequence{};
+thread_local u pair_id;
+thread_local bool* cache_miss;
+FILE* file;
+SRWLOCK trace_lock = SRWLOCK_INIT;
+Counter trace_rows{}, lost{};
+void emit(Id event, Id owner, Id a, Id b, Id caller, u dt=0) {
+    if (trace_rows.load(std::memory_order_relaxed) >= 8000000) { ++lost; return; }
+    Ptr state = *reinterpret_cast<Ptr*>(image + sdk::glob::g_CurrentGameState);
+    const Id date = state ? read<Id>(state,sdk::rt::CGameState_date_hours) : 0;
+    Row r{now(),pair_id,event,date,GetCurrentThreadId(),loading.load() ? 100u : (Id)phase.load(),owner,a,b,caller,
+          batch.load(std::memory_order_relaxed),static_cast<Id>(dt>UINT32_MAX ? UINT32_MAX : dt)};
+    AcquireSRWLockExclusive(&trace_lock);
+    if (file && fwrite(&r,sizeof r,1,file)==1) ++trace_rows;
+    else ++lost;
+    ReleaseSRWLockExclusive(&trace_lock);
+}
+void Recalculate(Ptr state) {
+    const auto start = now();
+    ++loading;
+    recalc(state);
+    --loading;
+    load_ticks.fetch_add(now()-start);
+    ++load_calls;
+}
+void BorderPair(Ptr a, Ptr b, Ptr first, Ptr second) {
+    if (profile.load(std::memory_order_relaxed)!=2) return pair_fn(a,b,first,second);
+    const u prior=pair_id;
+    pair_id=++pair_calls;
+    emit(1,UINT32_MAX,id(a,sdk::rt::CCountry_id),id(b,sdk::rt::CCountry_id),
+         static_cast<Id>((uintptr_t)_ReturnAddress()-image));
+    pair_fn(a,b,first,second);
+    pair_id=prior;
+}
+void BorderBatch(Ptr state, bool force, bool initial, uint8_t unused) {
+    if (profile.load(std::memory_order_relaxed)!=2) return borders(state,force,initial,unused);
+    const Id prior=batch.exchange(++sequence);
+    const auto caller=static_cast<Id>((uintptr_t)_ReturnAddress()-image);
+    emit(4,force,initial,unused,caller);
+    const auto start=now();
+    borders(state,force,initial,unused);
+    emit(5,force,initial,unused,caller,now()-start);
+    batch.store(prior);
+}
+int DirectPair(Ptr a, Ptr b) {
+    if (profile.load(std::memory_order_relaxed)!=2) return between(a,b);
+    const u prior=pair_id;
+    pair_id=++pair_calls;
+    emit(6,UINT32_MAX,id(a,sdk::rt::CCountry_id),id(b,sdk::rt::CCountry_id),
+         static_cast<Id>((uintptr_t)_ReturnAddress()-image));
+    int r=between(a,b);
+    pair_id=prior;
+    return r;
+}
+Ptr Distance(Ptr country, Ptr result, Ptr from, Ptr to) {
+    if (profile.load(std::memory_order_relaxed)!=2) return query(country,result,from,to);
+    bool miss=false;
+    auto old=cache_miss;
+    cache_miss=&miss;
+    const auto start=now();
+    Ptr r=query(country,result,from,to);
+    const auto duration=now()-start;
+    cache_miss=old;
+    ++query_calls;
+    if (pair_id) {
+        ++pair_queries;
+        if (miss) ++pair_misses;
+    }
+    if (pair_id || miss)
+        emit(miss?3:2,id(country,sdk::rt::CCountry_id),id(from,sdk::rt::CGalacticObject_id),
+             id(to,sdk::rt::CGalacticObject_id),static_cast<Id>((uintptr_t)_ReturnAddress()-image),duration);
+    return r;
+}
+
+template<bool Fleet, class Run>
+Ptr measure(Ptr result, const Request& q, Run run) {
+    running.fetch_add(1);
+    const int m=mode.load();
+    const bool clock=profile.load(std::memory_order_relaxed)!=0 || m==2;
+    if (!m && !clock && !depth) {
+        Ptr ret=run(result);
+        --running;
+        return ret;
+    }
+    if (depth) {
+        // Re-entry must not inherit the outer verifier or its active row.
+        auto* old=current;auto* v=verification;
+        current=nullptr;verification=nullptr;
+        Ptr ret=run(result);
+        current=old;verification=v;
+        --running;
+        return ret;
+    }
+    ++depth;
+    auto& s=stats[Fleet][m];
+    Ptr ret=nullptr;
+    u dt=0;
+    if (m!=2) {
+        const u start=clock?now():0;
+        if (m) { scratch.start();current=&scratch; }
+        ret=run(result);
+        current=nullptr;
+        if (clock) dt=now()-start;
+    } else {
+        Verification v{Fleet,false};
+        verification=&v;
+        alignas(16) uint8_t trial[16]{};
+        const bool first=optimized_first=!optimized_first;
+        Ptr test=nullptr;
+        for (int k=0;k<2;++k) {
+            v.shadow=k==0?first:!first;
+            auto start=k==0?now():0;
+            if (v.shadow) {
+                scratch.start();
+                current=&scratch;
+                test=run(trial);
+            } else ret=run(result);
+            current=nullptr;
+            // Stop the first timer before either writer. The trial must not
+            // get a fictitious advantage from not committing cache subpaths.
+            if (k==0) {
+                dt=(v.end?v.end:now())-start;
+                v.time_first=false;
+            }
+        }
+        verification=nullptr;
+        ++verify_first[Fleet][first];
+        first_ticks[Fleet][first].fetch_add(dt,std::memory_order_relaxed);
+        if (v.ref.unavailable||v.candidate.unavailable) ++s.skip;
+        else {
+            ++s.checked;
+            if (!v.ref.reached) ++s.failed;
+            if (ret!=result || test!=trial || v.ref.reached!=v.candidate.reached ||
+                read<int64_t>(result,sdk::rt::SDistanceJumpInfo_cost)!=read<int64_t>(trial,sdk::rt::SDistanceJumpInfo_cost) ||
+                (!Fleet && read<uint16_t>(result,sdk::rt::SDistanceJumpInfo_jumps)!=read<uint16_t>(trial,sdk::rt::SDistanceJumpInfo_jumps)) ||
+                v.ref.steps!=v.candidate.steps) {
+                ++s.mismatch;
+                report(q,v,result,trial);
+            }
+        }
+    }
+    if (clock) {
+        record(s,dt);
+        if (m) {
+            s.hit.fetch_add(scratch.hit,std::memory_order_relaxed);
+            s.fallback.fetch_add(scratch.fallback,std::memory_order_relaxed);
+        }
+    }
+    running.fetch_sub(1,std::memory_order_relaxed);
+    --depth;
+    return ret;
+}
+Ptr SearchCountry(Ptr result, Ptr a, Ptr b, Ptr path, Ptr* owner, Ptr cache, Ptr lock) {
+    if (cache_miss) *cache_miss=true;
+    const Request request{a,b,path,owner?*owner:nullptr,nullptr,cache,lock,(uintptr_t)_ReturnAddress()-image};
+    return measure<false>(result,request,[&](Ptr r) { return country_search(r,a,b,path,owner,cache,lock); });
+}
+Ptr SearchFleet(Ptr result, Ptr a, Ptr b, Ptr path, Ptr data, Ptr* owner) {
+    const Request request{a,b,path,owner?*owner:nullptr,data,nullptr,nullptr,(uintptr_t)_ReturnAddress()-image};
+    return measure<true>(result,request,[&](Ptr r) { return fleet_search(r,a,b,path,data,owner); });
+}
+
+template<bool Use>
+__forceinline bool member(const void* set, const Id* key) noexcept {
+    auto* active=current;
+    if (active) {
+        const int ans=(Use?active->usable:active->links).test(
+            read<const Id*>(set,sdk::rt::BypassIds_data),read<Id>(set,sdk::rt::BypassIds_count),*key);
+        if (ans>=0) { ++active->hit; return ans!=0; }
+        ++active->fallback;
+    }
+    return contains(set,key);
+}
+} // namespace
+
+extern "C" {
+void GatewaySite0();
+void GatewaySite3();
+void* GatewayContinue0;
+void* GatewayContinue2;
+void* GatewayContinue3;
+bool GatewayLinked(const void* set, const Id* key) noexcept { return member<false>(set,key); }
+uint8_t GatewayCountry(const void* set, const Id* target, const void* source, Ptr* owner) noexcept {
+    if (!current) return static_cast<uint8_t>(2 + contains(set,target));
+    // Only the three pure membership tests are fused. Failure still advances
+    // to the next source; success still returns through the engine's branch.
+    if (!member<false>(set,target)) return 0;
+    const auto* available = static_cast<uint8_t*>(*owner) + sdk::ent::CCountry::usable_bypasses;
+    const Id origin = read<Id>(source,sdk::rt::CBypass_id);
+    return member<true>(available,&origin) && member<true>(available,target);
+}
+}
+
+int SetStage(int stage) { return phase.exchange(stage,std::memory_order_relaxed); }
+
+void Install(uintptr_t base) {
+    image=base;
+    dir=LogDirectory();
+    LARGE_INTEGER q{};
+    QueryPerformanceFrequency(&q);
+    frequency=q.QuadPart;
+    contains=reinterpret_cast<Contains>(base+sdk::fn::BypassIds_Contains);
+    struct Hook { uintptr_t rva; Ptr detour; Ptr* orig; const char* bytes; size_t n; };
+    const Hook hooks[]={
+        {sdk::fn::CountryBypass_Search,(Ptr)SearchCountry,(Ptr*)&country_search,"\x4c\x89\x4c\x24\x20\x4c\x89\x44\x24\x18",10},
+        {sdk::fn::FleetBypass_Search,(Ptr)SearchFleet,(Ptr*)&fleet_search,"\x4c\x89\x4c\x24\x20\x4c\x89\x44\x24\x18",10},
+        {sdk::fn::CountryBypass_Finish,(Ptr)FinishDistance,(Ptr*)&country_finish,"\x4c\x89\x44\x24\x18\x48\x89\x54\x24\x10",10},
+        {sdk::fn::FleetBypass_Finish,(Ptr)FinishFleet,(Ptr*)&fleet_finish,"\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x18",10},
+        {sdk::fn::CCountry_UpdateBorderDistancePair,(Ptr)BorderPair,(Ptr*)&pair_fn,"\x48\x89\x6c\x24\x10\x48\x89\x74\x24\x18",10},
+        {sdk::fn::CCountry_BypassDistance,(Ptr)Distance,(Ptr*)&query,"\x48\x89\x5c\x24\x10\x48\x89\x74\x24\x18",10},
+        {sdk::fn::CGameState_RecalculateCachedData,(Ptr)Recalculate,(Ptr*)&recalc,"\x40\x55\x53\x56\x57\x41\x54\x41",8},
+        {sdk::fn::CGameState_CalcBorders,(Ptr)BorderBatch,(Ptr*)&borders,"\x44\x88\x4c\x24\x20\x44\x88\x44\x24\x18",10},
+        {sdk::fn::Diplomacy_CalcBorderDistanceBetween,(Ptr)DirectPair,(Ptr*)&between,"\x48\x89\x5c\x24\x08\x48\x89\x74\x24\x10",10}
+    };
+    struct Site { uintptr_t rva; Ptr detour; Ptr* next; };
+    const Site sites[]={
+        {sdk::site::CountryBypass_Connected,(Ptr)GatewaySite0,&GatewayContinue0},
+        {sdk::site::CountryBypass_SourceUsable,nullptr,nullptr},
+        {sdk::site::CountryBypass_TargetUsable,nullptr,&GatewayContinue2},
+        {sdk::site::FleetBypass_Connected,(Ptr)GatewaySite3,&GatewayContinue3}
+    };
+    for (auto& h:hooks) if (memcmp((Ptr)(base+h.rva),h.bytes,h.n)) {
+        Log("gateway_index unavailable: entry bytes differ at RVA %llX",(unsigned long long)h.rva);return;
+    }
+    const auto calls = [base](uintptr_t site, uintptr_t target) {
+        const auto* p = reinterpret_cast<const uint8_t*>(base + site);
+        return p[0] == 0xe8 && site + 5 + static_cast<int64_t>(read<int32_t>(p, 1)) == target;
+    };
+    if (!calls(sdk::site::CountryBypass_Materialize, sdk::fn::CountryBypass_Finish) ||
+        !calls(sdk::site::FleetBypass_Materialize, sdk::fn::FleetBypass_Finish)) {
+        Log("gateway_index unavailable: solution calls changed");
+        return;
+    }
+    for (auto& h:sites) {
+        auto* call=(uint8_t*)(base+h.rva);
+        if (call[0]!=0xe8 || call+5+read<int32_t>(call,1)!=(uint8_t*)contains ||
+            call[5]!=0x84 || call[6]!=0xc0) {
+            Log("gateway_index unavailable: membership call differs at RVA %llX",(unsigned long long)h.rva);return;
+        }
+        if (h.next) *h.next=call+5;
+    }
+    // Verify the dataflow, registers and both short-circuit branches of
+    // the fused basic block as well as the three call targets above.
+    auto* link=(uint8_t*)(base+sdk::site::CountryBypass_Connected);
+    const uint8_t* block = link - sdk::rt::BypassPredicate_prefix;
+    uint32_t fingerprint = 2166136261u;
+    for (ptrdiff_t k = 0; k < sdk::rt::BypassPredicate_size; ++k)
+        fingerprint = (fingerprint ^ block[k]) * 16777619u;
+    if (fingerprint != sdk::rt::BypassPredicate_checksum) {
+        Log("gateway_index unavailable: permission block changed"); return;
+    }
+    for (auto& h:hooks) if (MH_CreateHook((Ptr)(base+h.rva),h.detour,h.orig)!=MH_OK) {
+        Log("gateway_index unavailable: create failed for RVA %llX",(unsigned long long)h.rva);return;
+    }
+    for (auto& h:sites) if (h.detour && MH_CreateHook((Ptr)(base+h.rva),h.detour,nullptr)!=MH_OK) {
+        Log("gateway_index unavailable: call hook failed for RVA %llX",(unsigned long long)h.rva);return;
+    }
+    for (auto& h:hooks) if (EnableHook((Ptr)(base+h.rva))!=MH_OK) { Log("gateway_index unavailable: entry enable failed");return; }
+    for (auto& h:sites) if (h.detour && EnableHook((Ptr)(base+h.rva))!=MH_OK) { Log("gateway_index unavailable: site enable failed");return; }
+    installed=true;
+    Log("gateway_index: two search kernels, two solution writers and four membership calls validated");
+}
+
+void Apply(int setting, int detail) {
+    if (!installed) return;
+    if (detail==2 && !file) {
+        AcquireSRWLockExclusive(&trace_lock);
+        file=_wfsopen((dir+L"\\gateway_trace.bin").c_str(),L"wb",_SH_DENYNO);
+        if (file) setvbuf(file,nullptr,_IOFBF,1<<20);
+        ReleaseSRWLockExclusive(&trace_lock);
+        if (!file) { Log("gateway trace open failed");detail=1; }
+    }
+    profile.store(detail>=0 && detail<=2?detail:0);
+    mode.store(setting>=0 && setting<=2?setting:0);
+}
+void Publish() {
+    if (!installed || (!profile.load() && mode.load()!=2 && !file)) return;
+    if (file) {
+        AcquireSRWLockExclusive(&trace_lock);
+        fflush(file);
+        ReleaseSRWLockExclusive(&trace_lock);
+    }
+    auto path=dir+L"\\gateway_stats.json";
+    auto tmp=path+L".tmp";
+    FILE* f=_wfopen(tmp.c_str(),L"w");
+    if (!f) return;
+    fprintf(f,"{\"freq\":%llu,\"mode\":%d,\"profile\":%d,\"loads\":%llu,\"load_ticks\":%llu,"
+              "\"pairs\":%llu,\"queries\":%llu,\"misses_in_pairs\":%llu,\"pair_queries\":%llu,"
+              "\"trace_rows\":%llu,\"lost\":%llu,\"rows\":[",frequency,mode.load(),profile.load(),load_calls.load(),
+              load_ticks.load(),pair_calls.load(),query_calls.load(),pair_misses.load(),pair_queries.load(),trace_rows.load(),lost.load());
+    for (int k=0;k<2;++k) for (int m=0;m<3;++m) {
+        auto& s=stats[k][m];
+        fprintf(f,"%s{\"kernel\":%d,\"arm\":%d,\"n\":%llu,\"ticks\":%llu,\"main\":%llu,\"main_ticks\":%llu,"
+                  "\"max\":%llu,\"hit\":%llu,\"fallback\":%llu,\"compared\":%llu,\"failed\":%llu,\"mismatch\":%llu,"
+                  "\"skip\":%llu,\"first_ref\":%llu,\"first_opt\":%llu,\"ref_ticks\":%llu,\"opt_ticks\":%llu,\"hist\":[",k||m?",":"",k,m,s.n.load(),s.ticks.load(),
+                  s.main.load(),s.main_ticks.load(),s.max_ticks.load(),s.hit.load(),s.fallback.load(),s.checked.load(),
+                  s.failed.load(),s.mismatch.load(),s.skip.load(),verify_first[k][0].load(),verify_first[k][1].load(),
+                  first_ticks[k][0].load(),first_ticks[k][1].load());
+        for (int i=0;i<bins;++i) fprintf(f,"%s%llu",i?",":"",s.hist[i].load());
+        fputs("]}",f);
+    }
+    fputs("]}\n",f);fclose(f);
+    MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
+}
+std::string Stats() {
+    if (!installed) return "gateway_index=unavailable";
+    char s[256];
+    snprintf(s,sizeof s,"gateway_index=%d(trace=%d checked=%llu/%llu mismatches=%llu/%llu fallback=%llu)",
+             mode.load(),profile.load(),stats[0][2].checked.load(),stats[1][2].checked.load(),
+             stats[0][2].mismatch.load(),stats[1][2].mismatch.load(),stats[0][1].fallback+stats[1][1].fallback);
+    return s;
+}
+void Drain() {
+    mode=0;
+    while (running.load()) Sleep(1);
+}
+void Shutdown() {
+    if (!installed) return;
+    while (running.load()) Sleep(1);
+    Publish();
+    AcquireSRWLockExclusive(&trace_lock);
+    if (file) fclose(file);
+    file=nullptr;
+    ReleaseSRWLockExclusive(&trace_lock);
+    installed=false;
+}
+}  // namespace perf::gateway

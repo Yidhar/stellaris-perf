@@ -32,6 +32,8 @@ add_library(stellaris_perf SHARED
     perf/src/perf_render.cpp
     perf/src/perf_frame_walks.cpp
     perf/src/perf_frame_wait.cpp
+    perf/src/perf_gateway.cpp
+    perf/src/perf_gateway_sites.asm
     perf/src/perf_walk_hints.asm
     perf/src/perf_ui.cpp
     perf/src/perf_tooltip.cpp
@@ -73,7 +75,10 @@ add_executable(design_test
 target_include_directories(design_test PRIVATE perf/include sdk)
 target_link_libraries(design_test PRIVATE minhook)
 
-foreach(target stellaris_perf stellaris_bench tooltip_test design_test)
+add_executable(gateway_test tests/gateway_test.cpp)
+target_include_directories(gateway_test PRIVATE perf/include)
+
+foreach(target stellaris_perf stellaris_bench tooltip_test design_test gateway_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

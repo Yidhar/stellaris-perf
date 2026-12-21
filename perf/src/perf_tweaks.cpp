@@ -17,6 +17,7 @@
 #include "perf_render.hpp"
 #include "perf_frame_walks.hpp"
 #include "perf_frame_wait.hpp"
+#include "perf_gateway.hpp"
 #include "perf_ui.hpp"
 #include "perf_tooltip.hpp"
 #include "perf_gui.hpp"
@@ -1631,6 +1632,7 @@ bool Install(uintptr_t base) {
         render::Install(base);
         walks::Install(base);
         frame_wait::Install(base);
+        gateway::Install(base);
         ui::Install(base);
         phase::Install(base);
     }
@@ -1653,6 +1655,7 @@ void Uninstall() {
     g_rule_on = false;
     combat::Want(false);  // restored by the tick detour at the start of the next tick
     for (int i = 0; i < 300 && combat::Patched(); ++i) Sleep(10);
+    gateway::Drain();
     MH_DisableHook(MH_ALL_HOOKS);
     // A thread can still be inside a detour (or its trampoline) that it entered before the disable.
     // The tick detour lasts a whole tick: wait until it has left and two more ticks completed (or
@@ -1663,6 +1666,7 @@ void Uninstall() {
     for (int i = 0; i < 1000 && g_in_tick.load() != 0; ++i) Sleep(10);
     Sleep(500);
     frame_wait::Shutdown();
+    gateway::Shutdown();
     combat::ForceRestore();  // paused game: no tick came; the workers are idle
     startup::Uninstall();
     alloc::Shutdown();  // the cached blocks go back to the heap while the original free is still reachable
@@ -1727,6 +1731,7 @@ void Apply(const Settings& s) {
     ai::SetNestedInline(s.ai_nested_inline);
     weight::SetEnabled(s.ai_weight_cache);
     trigger::SetMode(s.trigger_eval);
+    gateway::Apply(s.gateway_index, s.gateway_profile);
     ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk);
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
@@ -1810,6 +1815,7 @@ bool SetUserSettings(const Settings& s) {
 
 void Publish() {
     frame_wait::Publish();
+    gateway::Publish();
     static int publishes = 0;
     if (g_rule_mode.load() == 2) {
         RuleAdaptiveStep();  // dumps the profile itself after each decision
@@ -1939,7 +1945,7 @@ std::string StatsLine() {
                                     : std::string()) + " | " +
            one("fleet_manager_cache", g_fm_stats, g_fm_on) + " | " +
            one("ui_power_cache", g_fv_stats, g_fv_on) + " | " + tooltip::Stats(g_ms_per_cycle) + " | " + gui::Stats(g_ms_per_cycle) + " | " +
-           design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " +
+           design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " + gateway::Stats() + " | " +
            one("reinforce_throttle(hits=skipped)", g_reinforce_stats, g_reinforce_ms.load() > 0) + " | " +
            one("flag_simd(hits=static misses=dynamic bypass=unreadable)", g_flag_stats, g_flag_mode.load() != 0) +
            " mismatches=" + std::to_string(g_flag_mismatch.load()) + " | " +
