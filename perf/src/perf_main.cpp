@@ -12,6 +12,7 @@
 // Unloading: never FreeLibrary this DLL from outside while the game runs; a game thread may be inside a detour. Signal the
 // event Local\stellaris_perf_unload_<pid> instead (bench/scripts/dllctl.py unload perf): the worker removes the
 // hooks, waits for in-flight calls to drain and unloads the DLL itself.
+#include "perf_autodesign.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_startup.hpp"
 
@@ -134,6 +135,9 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.gateway_index = GetPrivateProfileIntW(L"perf", L"gateway_index", 1, p);
     s.gateway_profile = GetPrivateProfileIntW(L"perf", L"gateway_profile", 0, p);
     s.border_sources = GetPrivateProfileIntW(L"perf", L"border_sources", 1, p);
+    s.design_static = GetPrivateProfileIntW(L"perf", L"design_static", 1, p);
+    s.design_profile = GetPrivateProfileIntW(L"perf", L"design_profile", 0, p);
+    s.gateway_prune = GetPrivateProfileIntW(L"perf", L"gateway_prune", 1, p);
     s.ship_combat_only = GetPrivateProfileIntW(L"perf", L"ship_combat_only", 0, p);
     s.ship_combat_only_max = GetPrivateProfileIntW(L"perf", L"ship_combat_only_max", 16, p);
     s.save_fast_format = GetPrivateProfileIntW(L"perf", L"save_fast_format", 1, p) != 0;
@@ -171,6 +175,7 @@ DWORD WINAPI Worker(LPVOID) {
     {
         // the game-start patches act while the other hooks are still being placed (seconds): their modes first
         const perf::Settings early = dir.empty() ? perf::Settings{} : ReadIni(dir + L"\\config\\stellaris_perf.ini");
+        perf::autodesign::Apply(early.design_static,early.design_profile);
         perf::startup::SetModes(early.startup_log_linear, early.startup_file_cache, early.startup_lookup_hash,
                                 early.startup_script_reader);
     }

@@ -33,6 +33,7 @@ add_library(stellaris_perf SHARED
     perf/src/perf_frame_walks.cpp
     perf/src/perf_frame_wait.cpp
     perf/src/perf_gateway.cpp
+    perf/src/perf_autodesign.cpp
     perf/src/perf_gateway_sites.asm
     perf/src/perf_walk_hints.asm
     perf/src/perf_ui.cpp

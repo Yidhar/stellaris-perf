@@ -4,11 +4,32 @@
 EXTERN GatewayLinked:PROC
 EXTERN GatewayCountry:PROC
 EXTERN GatewayFinishDistance:PROC
+EXTERN GatewayCollect:PROC
+EXTERN GatewayAppend:PROC
+EXTERN GatewayCollectNext:QWORD
+EXTERN GatewayAppendNext:QWORD
 EXTERN GatewayContinue0:QWORD
 EXTERN GatewayContinue2:QWORD
 EXTERN GatewayContinue3:QWORD
 
 .code
+; Only the country search's call to the TLS neighbour builder is redirected.
+; R13 is its popped node. The shared append site also serves fleet searches:
+; it must tail back to the unmodified operation outside this dynamic extent.
+GatewayCollectSite PROC
+    mov rdx,r13
+    call GatewayCollect
+    jmp QWORD PTR [GatewayCollectNext]
+GatewayCollectSite ENDP
+GatewayAppendSite PROC FRAME
+    sub rsp,30h
+    .allocstack 30h
+    .endprolog
+    mov [rsp+20h],rbx
+    call GatewayAppend
+    add rsp,30h
+    jmp QWORD PTR [GatewayAppendNext]
+GatewayAppendSite ENDP
 ; Forward all seven original arguments, then the three nonvolatile registers
 ; whose dataflow is validated in the SDK, and the real return address. All
 ; stack positions here are x64 ABI argument slots, not engine object fields.

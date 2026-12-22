@@ -82,6 +82,13 @@ are off pass straight through to the engine.
   This phase runs with random numbers disabled and ships are independent of each other, so which thread updates which
   ship cannot change a result (the engine's own chunking already varies with the thread count). `0` restores the
   engine's bytes.
+- **Automatic ship designs** (`design_static`, default `1`). Within a single design, reuse the decoded form of
+  simple technology prerequisites, checking live levels each time. Constant AI weights need no modifier walk.
+  Scripted weights, events, random draws and the order of design refreshes are unchanged. Mode `2` checks the
+  specialized answers and returns the engine result.
+- **Ordinary gateway rows** (`gateway_prune`, default `1`). Country searches check the complete ordered network
+  and keep the first full expansion. Later rows are omitted only if they cannot improve any destination, even on
+  hop-count ties. Relays, wormholes, other networks and fleet searches keep their normal traversal.
 - **Border distances** (`border_sources`, default `1`). While processing one country pair, searches from the same
   country and source can reuse paths to systems already finalized by the engine. Unsettled destinations still run the
   engine search. The original path writer publishes only the requested path and its subpaths; no search state is
@@ -516,6 +523,9 @@ clones.
 | `gateway_index` | `1` | Search-local gateway membership checks: `0` native, `1` indexed, `2` verify both paths |
 | `gateway_profile` | `0` | `1` kernel timing histograms, `2` also log border queries (large diagnostic files) |
 | `border_sources` | `1` | Border search prefixes: `0` native, `1` reuse finalized nodes, `2` verify. Timings via `gateway_profile=1` |
+| `gateway_prune` | `1` | Ordinary gateway rows: `0` native, `1` prune dominated rows, `2` verify paths and cache writes |
+| `design_static` | `1` | Static design predicates: `0` native, `1` specialize, `2` verify and return native |
+| `design_profile` | `0` | Set `1` before loading the DLL for intrusive design timings in `logs/design_stats.json` |
 | `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed) |
 | `fleet_daily_dead_code` | `1` | the fleets' daily update without an array nobody reads and a leader lookup whose result is dropped |
 | `ship_combat_only` | `0` | experimental: the per-ship update for the fighting ships alone; `2` verify, `3` / `4` measurements; measured no gain over `ship_parallel_chunk` |

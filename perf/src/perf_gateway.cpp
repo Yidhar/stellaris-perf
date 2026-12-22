@@ -1,6 +1,7 @@
 #include "perf_gateway.hpp"
 #include "gateway_index.hpp"
 #include "border_prefix.hpp"
+#include "gateway_rows.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -106,6 +107,119 @@ struct Reuse {
     bool capture=false, hit=false, built=false, rejected=false;
 };
 thread_local Reuse* reuse;
+
+// Certificate lifetime: a border pair, or a single standalone country query.
+// Dominance lifetime is always one real, non-shadowed search frontier.
+using CollectFn=void (*)(Ptr);
+using AppendFn=void (*)(Ptr,int,const Id*,int);
+CollectFn collect_native;
+AppendFn append_native;
+std::atomic<int> prune_mode{0};
+bool prune_installed;
+struct RowStats {
+    Counter requests{},ticks{},tested{},kept{},dropped{},ids{},ties{},fail{},verified{},bad{},writes{},observed{},skip{},negative{};
+};
+RowStats row_stats[3];
+
+struct Certificate {
+    rows::Clique clique;
+    Ptr type;
+    int64_t cost;
+    bool attempted, valid;
+    void clear() noexcept { attempted=valid=false; }
+    static Ptr resolve(Ptr db,Id key) {
+        const Id at=key & sdk::rt::TPdxRef_index_mask;
+        if (at>=read<Id>(db,sdk::rt::TPdxRefDatabase_capacity)) return nullptr;
+        const auto slots=read<Ptr>(db,sdk::rt::TPdxRefDatabase_slots);
+        if (!slots) return nullptr;
+        auto* p=read<Ptr>(slots,at*sdk::rt::TPdxRefDatabase_slot_size+sdk::rt::TPdxRefDatabase_slot_object);
+        return p && id(p,sdk::rt::CBypass_id)==key ? p : nullptr;
+    }
+    static bool ordinary(Ptr k) {
+        // Require a small, exact key; no prefix matching or localized strings.
+        return k && read<size_t>(k,sdk::rt::GateType_capacity)<sdk::rt::GateType_inline &&
+               !memcmp((const uint8_t*)k+sdk::rt::GateType_key,"gateway",sizeof("gateway"));
+    }
+    bool prove(Ptr k, Id key, const Id* values, unsigned n) {
+        attempted=true;
+        type=k;
+        const auto a=read<int>(k,sdk::rt::GateType_time_a),b=read<int>(k,sdk::rt::GateType_time_b);
+        if (a<0 || b<0 || int64_t(a)+b>=INT32_MAX) return false;
+        cost=(int64_t(a)+b+1)*sdk::rt::GateType_scale;
+        if (!clique.seed(key,values,n)) return false;
+        const auto db=read<Ptr>((Ptr)image,sdk::glob::TPdxRef_CBypass_pDatabase);
+        if (!db) return false;
+        for (unsigned i=0;i<clique.size;++i) {
+            auto p=resolve(db,clique.ids[i]);
+            if (!p || read<Ptr>(p,sdk::ent::CBypass::type)!=type ||
+                read<uint8_t>(p,sdk::ent::CBypass::active)!=1) return false;
+            const auto* row=(const uint8_t*)p+sdk::ent::CBypass::active_connections;
+            if (!clique.matches(i,read<const Id*>(row,sdk::rt::BypassIds_data),read<Id>(row,sdk::rt::BypassIds_count)))
+                return false;
+        }
+        valid=true;
+        return true;
+    }
+};
+thread_local Certificate cert{};
+struct Frontier {
+    Ptr owner;
+    rows::Best best;
+    const border::Node* node;
+    unsigned hops;
+    bool publish;
+    u tested,kept,dropped,ids,ties,fail;
+    bool skip(Ptr bypass, const Id* values,int n) {
+        ++tested;
+        if (!owner || !node || n<=0 || !bypass || !values ||
+            read<uint8_t>(bypass,sdk::ent::CBypass::active)!=1) return false;
+        const auto k=read<Ptr>(bypass,sdk::ent::CBypass::type);
+        if (cert.attempted ? k!=cert.type : !Certificate::ordinary(k)) return false;
+        const Id key=id(bypass,sdk::rt::CBypass_id);
+        const auto* allowed=(const uint8_t*)owner+sdk::ent::CCountry::usable_bypasses;
+        if (!contains(allowed,&key)) return false;
+        if (!cert.attempted && !cert.prove(k,key,values,unsigned(n))) { ++fail;return false; }
+        if (!cert.valid || unsigned(n)!=cert.clique.size-1 || !cert.clique.member(key)) return false;
+        const auto g=node->cost;
+        if (g<0 || g>INT64_MAX-cert.cost) return false;
+        // Hops matter on ties. Don't count them for a strictly worse distance.
+        if (best.ready && g>best.distance) { ++dropped; ids+=n; return true; }
+        unsigned h=0;
+        for (auto* p=node->prev;p;p=p->prev)
+            if (++h>border::Prefix::capacity) return false;
+        if (best.dominates(g,h)) { ++dropped;ids+=n;return true; }
+        if (best.ready && g==best.distance) ++ties;
+        ++kept;
+        publish=true;
+        hops=h;
+        return false;
+    }
+};
+thread_local Frontier* frontier;
+extern "C" {
+    void GatewayCollectSite();
+    void GatewayAppendSite();
+    void* GatewayCollectNext;
+    void* GatewayAppendNext;
+    void GatewayCollect(Ptr system,const border::Node* node) {
+        auto* f=frontier;
+        if (!f || f->node || !node || node->system!=system) {
+            frontier=nullptr;
+            collect_native(system);
+            frontier=f;
+            return;
+        }
+        f->node=node; f->publish=false;
+        collect_native(system);
+        // No second build occurs until every candidate in this one has been
+        // processed. Even co-located ordinary rows keep their original order.
+        if (f->publish) f->best={node->cost,f->hops,true};
+        f->node=nullptr;
+    }
+    void GatewayAppend(Ptr array,int idx,const Id* data,int n,Ptr bypass) {
+        if (!frontier || !frontier->skip(bypass,data,n)) append_native(array,idx,data,n);
+    }
+}
 inline unsigned slot(Ptr system) {
     return id(system,sdk::rt::CGalacticObject_id) & sdk::rt::AStarSystem_index_mask;
 }
@@ -194,7 +308,7 @@ extern "C" Ptr GatewayFinishDistance(Ptr result, Ptr node, Ptr arg, Ptr path, Pt
 }
 Ptr ObserveWrite(Ptr table, Ptr result, Id hash, const u* key, Ptr value) {
     const auto site=(uintptr_t)_ReturnAddress()-image;
-    if ((verification && !verification->fleet && !verification->shadow && reuse &&
+    if ((verification && !verification->fleet && !verification->shadow &&
          site==sdk::site::BorderBypass_Insert+5) ||
         (asking && asking->negative && site==sdk::site::BorderBypass_NoPath+5)) {
         const border::Write wr{*key,read<u>(value,sdk::rt::SDistanceJumpInfo_cost),
@@ -301,6 +415,7 @@ void BorderPair(Ptr a, Ptr b, Ptr first, Ptr second) {
     const int old=pair_mode;
     pair_mode=old<0?arm:-1;
     prefix.clear();
+    cert.clear();
     if (arm>=0 && (level || arm==2)) ++totals[arm].pairs;
     const u prior=pair_id;
     if (level==2) {
@@ -310,6 +425,7 @@ void BorderPair(Ptr a, Ptr b, Ptr first, Ptr second) {
     }
     pair_fn(a,b,first,second);
     prefix.clear();
+    cert.clear();
     pair_mode=old;
     pair_id=prior;
 }
@@ -345,7 +461,8 @@ int DirectPair(Ptr a, Ptr b) {
 Ptr Distance(Ptr country, Ptr result, Ptr from, Ptr to) {
     const bool trace=profile.load(std::memory_order_relaxed)==2;
     const auto caller=(uintptr_t)_ReturnAddress()-image;
-    const bool eligible=pair_mode>=0 && caller==sdk::site::BorderBypass_Query+5 && !asking;
+    const bool eligible=((pair_mode>=0 && caller==sdk::site::BorderBypass_Query+5) ||
+                         prune_mode.load(std::memory_order_relaxed)==2) && !asking;
     if (!eligible && !trace && !asking) return query(country,result,from,to);
     Ask a{country,from,to};
     auto* prev=asking;
@@ -359,10 +476,12 @@ Ptr Distance(Ptr country, Ptr result, Ptr from, Ptr to) {
     cache_miss=old;
     asking=prev;
     if (a.negative) {
-        ++totals[2].negative;
+        const bool row_check=prune_mode.load()==2;
+        if (row_check) ++row_stats[2].negative;
+        if (pair_mode==2) ++totals[2].negative;
         if (!a.seen || a.bad) {
-            ++totals[2].bad_writes;
-            ++totals[2].mismatch;
+            if (row_check) ++row_stats[2].bad;
+            if (pair_mode==2) {++totals[2].bad_writes; ++totals[2].mismatch;}
             Log("border_sources negative write mismatch: owner=%u from=%u to=%u seen=%d bad=%d",
                 id(country,sdk::rt::CCountry_id),id(from,sdk::rt::CGalacticObject_id),
                 id(to,sdk::rt::CGalacticObject_id),int(a.seen),int(a.bad));
@@ -383,30 +502,40 @@ Ptr Distance(Ptr country, Ptr result, Ptr from, Ptr to) {
 template<bool Fleet, class Run>
 Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
     running.fetch_add(1);
-    const int m=plan && plan->arm==2 ? 2 : mode.load();
+    const int prune=Fleet?0:prune_mode.load(std::memory_order_relaxed);
+    const int m=(plan && plan->arm==2) || prune==2 ? 2 : mode.load();
     const bool clock=profile.load(std::memory_order_relaxed)!=0 || m==2;
-    if (!m && !clock && !depth && !plan) {
+    if (!m && !clock && !depth && !plan && !prune) {
         Ptr ret=run(result);
         --running;
         return ret;
     }
     if (depth) {
         // Re-entry must not inherit the outer verifier or its active row.
-        auto* old=current;auto* v=verification;
-        current=nullptr;verification=nullptr;
+        auto* old=current;auto* v=verification;auto* outer=frontier;
+        current=nullptr;verification=nullptr;frontier=nullptr;
         Ptr ret=run(result);
-        current=old;verification=v;
+        current=old;verification=v;frontier=outer;
         --running;
         return ret;
     }
     ++depth;
+    Frontier visit{};
+    visit.owner=q.country;
+    if (prune && !plan) cert.clear();
+    auto indexed=[&](Ptr buffer) {
+        if (prune) frontier=&visit;
+        Ptr p=run(buffer);
+        frontier=nullptr;
+        return p;
+    };
     auto& s=stats[Fleet][m];
     Ptr ret=nullptr;
     u dt=0;
     if (m!=2) {
         const u start=clock?now():0;
         if (m) { scratch.start();current=&scratch; }
-        ret=run(result);
+        ret=indexed(result);
         current=nullptr;
         if (clock) dt=now()-start;
     } else {
@@ -421,7 +550,7 @@ Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
             if (v.shadow) {
                 scratch.start();
                 current=&scratch;
-                test=run(trial);
+                test=indexed(trial);
             } else ret=run(result);
             current=nullptr;
             // Stop the first timer before either writer. The trial must not
@@ -436,11 +565,26 @@ Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
         first_ticks[Fleet][first].fetch_add(dt,std::memory_order_relaxed);
         if (v.ref.unavailable||v.candidate.unavailable) {
             ++s.skip;
+            if (prune==2) ++row_stats[2].skip;
             if (plan) ++totals[plan->arm].skipped;
         }
         else {
             ++s.checked;
             if (!v.ref.reached) ++s.failed;
+            if (prune==2) {
+                auto& z=row_stats[2]; ++z.verified;
+                const auto n=v.ref.steps.size();
+                z.writes.fetch_add(n?n*(n-1)/2:0);
+                z.observed.fetch_add(v.writes);
+                if (!border::sameWrites(v.ref.steps,v.candidate.steps)) v.bad_write=true;
+            }
+            if (!v.ref.reached && asking && (prune==2 || (plan && plan->arm==2))) {
+                asking->negative=true;
+                asking->expected={border::pairKey(id(q.from,sdk::rt::CGalacticObject_id),
+                                                   id(q.to,sdk::rt::CGalacticObject_id)),
+                    read<u>(trial,sdk::rt::SDistanceJumpInfo_cost),
+                    read<uint16_t>(trial,sdk::rt::SDistanceJumpInfo_jumps)};
+            }
             if (plan) {
                 auto& work=totals[plan->arm];
                 ++work.checked;
@@ -449,19 +593,13 @@ Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
                 work.observed.fetch_add(v.writes);
                 if (!border::sameWrites(v.ref.steps,v.candidate.steps)) v.bad_write=true;
                 if (v.bad_write) ++work.bad_writes;
-                if (!v.ref.reached && plan->arm==2) {
-                    asking->negative=true;
-                    asking->expected={border::pairKey(id(q.from,sdk::rt::CGalacticObject_id),
-                                                       id(q.to,sdk::rt::CGalacticObject_id)),
-                        read<u>(trial,sdk::rt::SDistanceJumpInfo_cost),
-                        read<uint16_t>(trial,sdk::rt::SDistanceJumpInfo_jumps)};
-                }
             }
             if (ret!=result || test!=trial || v.ref.reached!=v.candidate.reached ||
                 read<int64_t>(result,sdk::rt::SDistanceJumpInfo_cost)!=read<int64_t>(trial,sdk::rt::SDistanceJumpInfo_cost) ||
                 (!Fleet && read<uint16_t>(result,sdk::rt::SDistanceJumpInfo_jumps)!=read<uint16_t>(trial,sdk::rt::SDistanceJumpInfo_jumps)) ||
                 v.bad_write || v.ref.steps!=v.candidate.steps) {
                 ++s.mismatch;
+                if (prune==2) ++row_stats[2].bad;
                 if (plan) ++totals[plan->arm].mismatch;
                 report(q,v,result,trial);
             }
@@ -469,6 +607,15 @@ Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
     }
     if (clock) {
         record(s,dt);
+        if constexpr (!Fleet) {
+            auto& z=row_stats[prune];
+            ++z.requests;
+            z.ticks.fetch_add(dt,std::memory_order_relaxed);
+            if (prune) {
+                z.tested+=visit.tested;z.kept+=visit.kept;z.dropped+=visit.dropped;
+                z.ids+=visit.ids;z.ties+=visit.ties;z.fail+=visit.fail;
+            }
+        }
         if (plan) {
             auto& work=totals[plan->arm];
             ++work.requests;
@@ -625,6 +772,18 @@ void Install(uintptr_t base) {
         calls(sdk::site::BorderBypass_Miss,sdk::fn::CountryBypass_Search) &&
         calls(sdk::site::BorderBypass_Insert,sdk::fn::CountryBypass_Emplace) &&
         calls(sdk::site::BorderBypass_NoPath,sdk::fn::CountryBypass_Emplace);
+    collect_native=(CollectFn)(base+sdk::fn::Gate_Collect);
+    append_native=(AppendFn)(base+sdk::fn::Gate_Append);
+    auto* gather=(uint8_t*)(base+sdk::site::Gate_CountryRows);
+    auto* copy=(uint8_t*)(base+sdk::site::Gate_CopyRow);
+    GatewayCollectNext=gather+5;GatewayAppendNext=copy+5;
+    bool row_ok=source_ok &&
+        intact(sdk::fn::Gate_Collect,sdk::rt::Gate_Collect_bytes,sdk::rt::Gate_Collect_fingerprint) &&
+        intact(sdk::fn::Gate_Append,sdk::rt::Gate_Append_bytes,sdk::rt::Gate_Append_fingerprint) &&
+        calls(sdk::site::Gate_CountryRows,sdk::fn::Gate_Collect) &&
+        calls(sdk::site::Gate_CopyRow,sdk::fn::Gate_Append) &&
+        MH_CreateHook(gather,(Ptr)GatewayCollectSite,nullptr)==MH_OK &&
+        MH_CreateHook(copy,(Ptr)GatewayAppendSite,nullptr)==MH_OK;
     auto* store=(Ptr)(base+sdk::fn::CountryBypass_Emplace);
     if (source_ok &&
         (memcmp(store,"\x48\x89\x5c\x24\x08\x48\x89\x74\x24\x10",10) ||
@@ -639,12 +798,15 @@ void Install(uintptr_t base) {
     for (auto& h:sites) if (h.detour && EnableHook((Ptr)(base+h.rva))!=MH_OK) { Log("gateway_index unavailable: site enable failed");return; }
     installed=true;
     sources_installed=source_ok && EnableHook(store)==MH_OK;
+    prune_installed=row_ok && sources_installed && EnableHook(copy)==MH_OK && EnableHook(gather)==MH_OK;
+    Log(prune_installed ? "gateway_prune: certified country rows installed" :
+                          "gateway_prune unavailable: machine code, writer or row hook changed");
     if (!sources_installed) Log("border_sources unavailable: kernel, writer, call or hook validation failed");
     else Log("border_sources: country-only settled prefix, native writer and cache insert verified");
     Log("gateway_index: two search kernels, two solution writers and four membership calls validated");
 }
 
-void Apply(int setting, int detail, int sources) {
+void Apply(int setting, int detail, int sources, int prune) {
     if (!installed) return;
     if (detail==2 && !file) {
         AcquireSRWLockExclusive(&trace_lock);
@@ -655,10 +817,11 @@ void Apply(int setting, int detail, int sources) {
     }
     profile.store(detail>=0 && detail<=2?detail:0);
     source_mode.store(sources_installed && sources>=0 && sources<=2?sources:0);
+    prune_mode.store(prune_installed && prune>=0 && prune<=2?prune:0);
     mode.store(setting>=0 && setting<=2?setting:0);
 }
 void Publish() {
-    if (!installed || (!profile.load() && mode.load()!=2 && source_mode.load()!=2 && !file)) return;
+    if (!installed || (!profile.load() && mode.load()!=2 && source_mode.load()!=2 && prune_mode.load()!=2 && !file)) return;
     if (file) {
         AcquireSRWLockExclusive(&trace_lock);
         fflush(file);
@@ -694,6 +857,16 @@ void Publish() {
                   z.hits.load(),z.builds.load(),z.rejected.load(),z.checked.load(),z.mismatch.load(),
                   z.skipped.load(),z.writes.load(),z.observed.load(),z.bad_writes.load(),z.negative.load());
     }
+    fprintf(f,"],\"gateway_prune\":%d,\"prune_installed\":%d,\"prune\":[",prune_mode.load(),int(prune_installed));
+    for (int i=0;i<3;++i) {
+        const auto& z=row_stats[i];
+        fprintf(f,"%s{\"n\":%llu,\"ticks\":%llu,\"tested\":%llu,\"kept\":%llu,\"dropped\":%llu,"
+                  "\"ids\":%llu,\"ties\":%llu,\"fail\":%llu,\"checked\":%llu,\"bad\":%llu,"
+                  "\"writes\":%llu,\"observed\":%llu,\"skip\":%llu,\"negative\":%llu}",
+                  i?",":"",z.requests.load(),z.ticks.load(),z.tested.load(),z.kept.load(),z.dropped.load(),
+                  z.ids.load(),z.ties.load(),z.fail.load(),z.verified.load(),z.bad.load(),
+                  z.writes.load(),z.observed.load(),z.skip.load(),z.negative.load());
+    }
     fputs("]}\n",f);fclose(f);
     MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING);
 }
@@ -709,9 +882,15 @@ std::string Stats() {
     snprintf(b,sizeof b," border_sources=%d(n=%llu reuse=%llu checked=%llu mismatches=%llu batch_ms=%.2f work_ms=%.2f)",
              arm,z.requests.load(),z.hits.load(),totals[2].checked.load(),totals[2].mismatch.load(),
              z.batch_ticks.load()*1000.0/frequency,z.ticks.load()*1000.0/frequency);
-    return std::string(s)+b;
+    char p[200];
+    const int arm2=prune_mode.load();
+    snprintf(p,sizeof p," gateway_prune=%d(kept=%llu dropped=%llu ids=%llu checked=%llu bad=%llu)",
+             arm2,row_stats[arm2].kept.load(),row_stats[arm2].dropped.load(),row_stats[arm2].ids.load(),
+             row_stats[2].verified.load(),row_stats[2].bad.load());
+    return std::string(s)+b+p;
 }
 void Drain() {
+    prune_mode=0;
     source_mode=0;
     mode=0;
     while (running.load()) Sleep(1);

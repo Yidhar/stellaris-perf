@@ -11,6 +11,7 @@ inline constexpr uint32_t kExeTimestamp = 0x6B12A621;  // PE TimeDateStamp this 
 inline constexpr uintptr_t kRvaEngineAlloc = 0x21ECDA0;
 
 namespace glob {
+    inline constexpr uintptr_t AutoWeight_profiler = 0x339B42B;  // AutoWeight_profiler  score=anchor live=anchor
     inline constexpr uintptr_t CFleet_DailyUpdateSerial_LeaderBranch = 0xD7F351;  // CFleet_DailyUpdateSerial_LeaderBranch  score=anchor live=anchor
     inline constexpr uintptr_t CGameState_ShipArray = 0x2A357F8;  // CGameState_ShipArray  score=anchor live=anchor
     inline constexpr uintptr_t CGuiGraphics_VisitNode = 0x1DCBD00;  // CGuiGraphics_VisitNode  score=anchor live=anchor
@@ -26,6 +27,7 @@ namespace glob {
     inline constexpr uintptr_t CombatParticipantsPerFleet = 0x3747140;  // CombatParticipantsPerFleet  score=anchor live=anchor
     inline constexpr uintptr_t TPdxNullObject_CStaticModifier_pInstance = 0x3359AF0;  // TPdxNullObject<CStaticModifier>::_pInstance  score=anchor live=anchor
     inline constexpr uintptr_t TPdxNullObject_CTrait_pInstance = 0x3357F20;  // TPdxNullObject<CTrait>::_pInstance  score=anchor live=anchor
+    inline constexpr uintptr_t TPdxRef_CBypass_pDatabase = 0x335A228;  // TPdxRef<CBypass>::_pDatabase  score=anchor live=anchor
     inline constexpr uintptr_t UpdateShipParallel_GrainClamp = 0x2EF67A;  // UpdateShipParallel_GrainClamp  score=anchor live=anchor
     inline constexpr uintptr_t UseSavedRandom = 0x335A328;  // UseSavedRandom  score=anchor live=anchor
     inline constexpr uintptr_t g_CurrentGameState = 0x3359B98;  // g_CurrentGameState  score=0.765 live=not-checked
@@ -49,6 +51,57 @@ namespace rt {
     inline constexpr std::ptrdiff_t AStarState_closed = 0x2;
     inline constexpr std::ptrdiff_t AStarState_stride = 0x4;
     inline constexpr std::ptrdiff_t AStarSystem_index_mask = 0xFFFFFF;
+    inline constexpr std::ptrdiff_t AutoAnd_data = 0x10;
+    inline constexpr std::ptrdiff_t AutoAnd_n = 0x1C;
+    inline constexpr std::ptrdiff_t AutoLevel_count = 0x1AE4;
+    inline constexpr std::ptrdiff_t AutoLevel_index = 0x1AD8;
+    inline constexpr std::ptrdiff_t AutoLevel_stride = 0x28;
+    inline constexpr std::ptrdiff_t AutoLevel_table = 0x1AC0;
+    inline constexpr std::ptrdiff_t AutoLevel_value = 0x8;
+    inline constexpr std::ptrdiff_t AutoTech_id = 0x8;
+    inline constexpr std::ptrdiff_t AutoTech_level = 0x10;
+    inline constexpr std::ptrdiff_t AutoTech_tech = 0x18;
+    inline constexpr std::ptrdiff_t AutoWeight_base = 0x10;
+    inline constexpr std::ptrdiff_t AutoWeight_factor = 0x860;
+    inline constexpr std::ptrdiff_t AutoWeight_n = 0x2C;
+    inline constexpr std::ptrdiff_t Auto_Add_bytes = 0x222;
+    inline constexpr std::ptrdiff_t Auto_Add_fingerprint = 0x7C103CD0;
+    inline constexpr std::ptrdiff_t Auto_AltSlots_bytes = 0xAA0;
+    inline constexpr std::ptrdiff_t Auto_AltSlots_fingerprint = 0x7B508679;
+    inline constexpr std::ptrdiff_t Auto_And_bytes = 0x4BD;
+    inline constexpr std::ptrdiff_t Auto_And_fingerprint = 0x7DA4DB9A;
+    inline constexpr std::ptrdiff_t Auto_Available_bytes = 0x28D;
+    inline constexpr std::ptrdiff_t Auto_Available_fingerprint = 0xDD1329B5;
+    inline constexpr std::ptrdiff_t Auto_Candidates_bytes = 0x7D9;
+    inline constexpr std::ptrdiff_t Auto_Candidates_fingerprint = 0x5ED49D0C;
+    inline constexpr std::ptrdiff_t Auto_Commit_bytes = 0x766;
+    inline constexpr std::ptrdiff_t Auto_Commit_fingerprint = 0x382C16D1;
+    inline constexpr std::ptrdiff_t Auto_Create_bytes = 0x3A3;
+    inline constexpr std::ptrdiff_t Auto_Create_fingerprint = 0xD35B1FD4;
+    inline constexpr std::ptrdiff_t Auto_Defaults_bytes = 0x1F0;
+    inline constexpr std::ptrdiff_t Auto_Defaults_fingerprint = 0x494DF0D3;
+    inline constexpr std::ptrdiff_t Auto_Filter_bytes = 0x9F;
+    inline constexpr std::ptrdiff_t Auto_Filter_fingerprint = 0x8E9844DD;
+    inline constexpr std::ptrdiff_t Auto_MainSlots_bytes = 0x631;
+    inline constexpr std::ptrdiff_t Auto_MainSlots_fingerprint = 0x8425C21;
+    inline constexpr std::ptrdiff_t Auto_Name_bytes = 0x302;
+    inline constexpr std::ptrdiff_t Auto_Name_fingerprint = 0x89ACA722;
+    inline constexpr std::ptrdiff_t Auto_Populate_bytes = 0x136;
+    inline constexpr std::ptrdiff_t Auto_Populate_fingerprint = 0xE3A34412;
+    inline constexpr std::ptrdiff_t Auto_Possible_bytes = 0x74D;
+    inline constexpr std::ptrdiff_t Auto_Possible_fingerprint = 0x6B30991F;
+    inline constexpr std::ptrdiff_t Auto_Potential_bytes = 0x3F0;
+    inline constexpr std::ptrdiff_t Auto_Potential_fingerprint = 0x11BFF775;
+    inline constexpr std::ptrdiff_t Auto_Random_bytes = 0x107;
+    inline constexpr std::ptrdiff_t Auto_Random_fingerprint = 0x1E45D163;
+    inline constexpr std::ptrdiff_t Auto_Sections_bytes = 0x506;
+    inline constexpr std::ptrdiff_t Auto_Sections_fingerprint = 0x274FA2D7;
+    inline constexpr std::ptrdiff_t Auto_Tech_bytes = 0x304;
+    inline constexpr std::ptrdiff_t Auto_Tech_fingerprint = 0xC926A8D9;
+    inline constexpr std::ptrdiff_t Auto_Valid_bytes = 0x1CC;
+    inline constexpr std::ptrdiff_t Auto_Valid_fingerprint = 0x7DDE45AD;
+    inline constexpr std::ptrdiff_t Auto_Weight_bytes = 0x1A1;
+    inline constexpr std::ptrdiff_t Auto_Weight_fingerprint = 0x5B0C9985;
     inline constexpr std::ptrdiff_t BorderCost_checksum = 0x379AF77D;
     inline constexpr std::ptrdiff_t BorderCost_size = 0x1E6;
     inline constexpr std::ptrdiff_t BorderFinish_checksum = 0xBBCAFC00;
@@ -185,6 +238,16 @@ namespace rt {
     inline constexpr std::ptrdiff_t CWriter_token_eol = 0x10;
     inline constexpr std::ptrdiff_t CWriter_token_fixed_point = 0x167;
     inline constexpr std::ptrdiff_t CWriter_token_indent = 0x11;
+    inline constexpr std::ptrdiff_t GateType_capacity = 0x40;
+    inline constexpr std::ptrdiff_t GateType_inline = 0x10;
+    inline constexpr std::ptrdiff_t GateType_key = 0x28;
+    inline constexpr std::ptrdiff_t GateType_scale = 0x186A0;
+    inline constexpr std::ptrdiff_t GateType_time_a = 0x644;
+    inline constexpr std::ptrdiff_t GateType_time_b = 0x640;
+    inline constexpr std::ptrdiff_t Gate_Append_bytes = 0x143;
+    inline constexpr std::ptrdiff_t Gate_Append_fingerprint = 0x612DBB02;
+    inline constexpr std::ptrdiff_t Gate_Collect_bytes = 0xDC;
+    inline constexpr std::ptrdiff_t Gate_Collect_fingerprint = 0x165ACEC8;
     inline constexpr std::ptrdiff_t SArgumentData_end = 0x34;
     inline constexpr std::ptrdiff_t SArgumentData_size = 0x68;
     inline constexpr std::ptrdiff_t SArgumentData_start = 0x30;
@@ -202,6 +265,7 @@ namespace rt {
 }  // namespace rt
 
 namespace vt {
+    inline constexpr int AutoPrereq_check = 1;
     inline constexpr int CCountryAI_Update = 8;
     inline constexpr int CEventScope_IsValid = 7;
     inline constexpr int CFile_GetSize = 16;
@@ -222,6 +286,25 @@ namespace vt {
 
 namespace fn {
     inline constexpr uintptr_t Application_Update = 0x1C0FE90;
+    inline constexpr uintptr_t Auto_Add = 0x7B6C80;
+    inline constexpr uintptr_t Auto_AltSlots = 0x7E3FF0;
+    inline constexpr uintptr_t Auto_And = 0xB21530;
+    inline constexpr uintptr_t Auto_Available = 0x7224E0;
+    inline constexpr uintptr_t Auto_Candidates = 0xE5D3C0;
+    inline constexpr uintptr_t Auto_Commit = 0x7B6510;
+    inline constexpr uintptr_t Auto_Create = 0x7E2F20;
+    inline constexpr uintptr_t Auto_Defaults = 0x7B73B0;
+    inline constexpr uintptr_t Auto_Filter = 0x5E3860;
+    inline constexpr uintptr_t Auto_MainSlots = 0x7E37E0;
+    inline constexpr uintptr_t Auto_Name = 0xF3AB50;
+    inline constexpr uintptr_t Auto_Populate = 0x7E1B70;
+    inline constexpr uintptr_t Auto_Possible = 0x723A90;
+    inline constexpr uintptr_t Auto_Potential = 0x7220F0;
+    inline constexpr uintptr_t Auto_Random = 0x1C3E010;
+    inline constexpr uintptr_t Auto_Sections = 0x7E32D0;
+    inline constexpr uintptr_t Auto_Tech = 0xB20AF0;
+    inline constexpr uintptr_t Auto_Valid = 0xF3B8D0;
+    inline constexpr uintptr_t Auto_Weight = 0x7246D0;
     inline constexpr uintptr_t BypassIds_Contains = 0x6F3040;
     inline constexpr uintptr_t CAndTrigger_ActualEvaluate = 0x3DE720;
     inline constexpr uintptr_t CColony_CalculateModifier = 0xED3F00;
@@ -333,6 +416,8 @@ namespace fn {
     inline constexpr uintptr_t Diplomacy_CalcBorderDistanceBetween = 0xBC5940;
     inline constexpr uintptr_t FleetBypass_Finish = 0xF89740;
     inline constexpr uintptr_t FleetBypass_Search = 0xF83CF0;
+    inline constexpr uintptr_t Gate_Append = 0x21D6C0;
+    inline constexpr uintptr_t Gate_Collect = 0xC09A80;
     inline constexpr uintptr_t GetDynamicFlag = 0xB06B00;
     inline constexpr uintptr_t Gui_Update = 0x1DCF320;
     inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate = 0xF6F850;
@@ -342,6 +427,7 @@ namespace fn {
 }  // namespace fn
 
 namespace site {
+    inline constexpr uintptr_t Auto_CheckTech = 0x72255A;
     inline constexpr uintptr_t BorderBypass_Insert = 0x84DE6F;
     inline constexpr uintptr_t BorderBypass_Miss = 0x83CAD1;
     inline constexpr uintptr_t BorderBypass_NoPath = 0x83CB9D;
@@ -376,6 +462,8 @@ namespace site {
     inline constexpr uintptr_t CountryBypass_TargetUsable = 0x84E0D1;
     inline constexpr uintptr_t FleetBypass_Connected = 0xF89931;
     inline constexpr uintptr_t FleetBypass_Materialize = 0xF8470E;
+    inline constexpr uintptr_t Gate_CopyRow = 0xC09B33;
+    inline constexpr uintptr_t Gate_CountryRows = 0x842152;
     inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_0 = 0xF6F80E;
     inline constexpr uintptr_t NColonyUpdate_DailyUpdatePopJobs_UpdatePopJobs_1 = 0xF6F836;
     inline constexpr uintptr_t NColonyUpdate_MonthlyUpdate_UpdatePopJobs_0 = 0xF6FA39;
@@ -388,6 +476,11 @@ namespace site {
 }  // namespace site
 
 namespace ent {
+namespace CBypass {
+    inline constexpr std::ptrdiff_t active_connections = 0x38;  // tok 0x3d5e ref_array<TPdxRef<CBypass>>
+    inline constexpr std::ptrdiff_t type = 0x50;  // tok 0xe1 ptr (object pointer; serialized as its key string) (ptr; value at +0x28)
+    inline constexpr std::ptrdiff_t active = 0x68;  // tok 0x2f39 other
+}
 namespace CCountry {
     inline constexpr std::ptrdiff_t usable_bypasses = 0x3970;  // tok 0x3c7b ref_array<TPdxRef<CBypass>>
 }
