@@ -5,7 +5,7 @@
 
 namespace perf::gateway {
 void Install(uintptr_t base);
-void Apply(int mode, int profile);
+void Apply(int mode, int profile, int sources);
 int SetStage(int stage);
 void Drain();
 void Publish();

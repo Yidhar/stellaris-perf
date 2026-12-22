@@ -44,7 +44,19 @@ namespace rt {
     inline constexpr std::ptrdiff_t AStarNode_cost = 0x10;
     inline constexpr std::ptrdiff_t AStarNode_method = 0x18;
     inline constexpr std::ptrdiff_t AStarNode_prev = 0x8;
+    inline constexpr std::ptrdiff_t AStarNode_stride = 0x20;
     inline constexpr std::ptrdiff_t AStarNode_system = 0x0;
+    inline constexpr std::ptrdiff_t AStarState_closed = 0x2;
+    inline constexpr std::ptrdiff_t AStarState_stride = 0x4;
+    inline constexpr std::ptrdiff_t AStarSystem_index_mask = 0xFFFFFF;
+    inline constexpr std::ptrdiff_t BorderCost_checksum = 0x379AF77D;
+    inline constexpr std::ptrdiff_t BorderCost_size = 0x1E6;
+    inline constexpr std::ptrdiff_t BorderFinish_checksum = 0xBBCAFC00;
+    inline constexpr std::ptrdiff_t BorderFinish_size = 0x66F;
+    inline constexpr std::ptrdiff_t BorderSearch_checksum = 0xFF784889;
+    inline constexpr std::ptrdiff_t BorderSearch_size = 0xAC4;
+    inline constexpr std::ptrdiff_t BorderValidateEdge_checksum = 0x83A1114B;
+    inline constexpr std::ptrdiff_t BorderValidateEdge_size = 0x177;
     inline constexpr std::ptrdiff_t BypassIds_count = 0x14;
     inline constexpr std::ptrdiff_t BypassIds_data = 0x8;
     inline constexpr std::ptrdiff_t BypassPredicate_checksum = 0x2557F4E4;
@@ -313,8 +325,11 @@ namespace fn {
     inline constexpr uintptr_t CWriter_WriteIndent = 0x1D716E0;
     inline constexpr uintptr_t CWriter_WriteString = 0x1D711C0;
     inline constexpr uintptr_t CWriter_WriteTokenText = 0x183130;
+    inline constexpr uintptr_t CountryBypass_Cost = 0x854040;
+    inline constexpr uintptr_t CountryBypass_Emplace = 0x852000;
     inline constexpr uintptr_t CountryBypass_Finish = 0x84D920;
     inline constexpr uintptr_t CountryBypass_Search = 0x841CF0;
+    inline constexpr uintptr_t CountryBypass_ValidateEdge = 0x84DF90;
     inline constexpr uintptr_t Diplomacy_CalcBorderDistanceBetween = 0xBC5940;
     inline constexpr uintptr_t FleetBypass_Finish = 0xF89740;
     inline constexpr uintptr_t FleetBypass_Search = 0xF83CF0;
@@ -327,6 +342,10 @@ namespace fn {
 }  // namespace fn
 
 namespace site {
+    inline constexpr uintptr_t BorderBypass_Insert = 0x84DE6F;
+    inline constexpr uintptr_t BorderBypass_Miss = 0x83CAD1;
+    inline constexpr uintptr_t BorderBypass_NoPath = 0x83CB9D;
+    inline constexpr uintptr_t BorderBypass_Query = 0xBBB586;
     inline constexpr uintptr_t CColony_AddSizeToPopGroup_NodeUpdate = 0xED7874;
     inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_0 = 0xED7956;
     inline constexpr uintptr_t CColony_MoveSizeToPopGroup_NodeUpdate_1 = 0xED795F;

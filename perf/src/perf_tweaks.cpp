@@ -1731,7 +1731,7 @@ void Apply(const Settings& s) {
     ai::SetNestedInline(s.ai_nested_inline);
     weight::SetEnabled(s.ai_weight_cache);
     trigger::SetMode(s.trigger_eval);
-    gateway::Apply(s.gateway_index, s.gateway_profile);
+    gateway::Apply(s.gateway_index, s.gateway_profile, s.border_sources);
     ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk);
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);

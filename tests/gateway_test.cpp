@@ -1,4 +1,5 @@
 #include "gateway_index.hpp"
+#include "border_prefix.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -69,5 +70,36 @@ int main() {
     if (errors.load()) return 3;
     puts("gateway rank checks passed");
     printf("proved=%u negative=%u fallback=%u\n",proved,negative,native);
+    using namespace perf::gateway::border;
+    // The engine chose the right branch in a diamond. The left vertex is
+    // tentative (not usable); equal distance does not make it a substitute.
+    Prefix saved{};
+    int vertex[5]{};
+    Node nodes[]={{vertex,nullptr,0,0},{vertex+1,nullptr,8,0},{vertex+2,nullptr,8,1},{vertex+3,nullptr,16,0}};
+    nodes[1].prev=nodes[2].prev=nodes;
+    nodes[3].prev=nodes+2;
+    uint8_t marks[4*sdk::rt::AStarState_stride]{};
+    for (int j:{0,2,3}) marks[j*sdk::rt::AStarState_stride]=sdk::rt::AStarState_closed;
+    auto take=[&]() {return saved.take(nodes,marks,4,nodes+3,0,3,vertex,vertex+3,vertex,vertex+2,vertex+3);};
+    if (!take() || saved.lookup(1,vertex+1) || saved.lookup(4,vertex+4) || saved.lookup(2,vertex+1) ||
+        !saved.matches(vertex,vertex,vertex+2,vertex+3) || saved.matches(vertex,vertex+1,vertex+2,vertex+3)) return 4;
+    nodes[2].cost=91;
+    auto* hit=saved.lookup(3,vertex+3);
+    if (!hit || hit->prev==nodes+2 || hit->prev->cost!=8 || hit->prev->method!=1 ||
+        hit->prev->prev->system!=vertex || hit->prev->prev->prev) return 5;
+    nodes[3].prev=nodes+1;
+    if (take() || saved.lookup(3,vertex+3)) return 6;
+    nodes[3].prev=nodes+3;
+    if (!take() || saved.lookup(3,vertex+3)) return 7;
+    saved.clear();
+    if (saved.lookup(0,vertex) || saved.take(nodes,marks,Prefix::capacity+1,nodes,0,1,vertex,vertex+1,{}, {}, {})) return 8;
+    struct Item { uint32_t system; int64_t cost; };
+    std::vector<Item> first{{0x11000014u,16},{0x13000001u,8},{1,0}},second=first;
+    if (!sameWrites(first,second) || writeOf(first,2,0)!=Write{0x111000014ULL,16,2}) return 9;
+    second[1].system=1;
+    if (sameWrites(first,second)) return 10;
+    second=first; second[1].cost=6;
+    if (sameWrites(first,second)) return 11;
+    puts("border prefix, tie, lifetime and cache writes passed");
     return 0;
 }

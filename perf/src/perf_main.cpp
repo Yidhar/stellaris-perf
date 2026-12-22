@@ -133,6 +133,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.trigger_eval = GetPrivateProfileIntW(L"perf", L"trigger_eval", 1, p);
     s.gateway_index = GetPrivateProfileIntW(L"perf", L"gateway_index", 1, p);
     s.gateway_profile = GetPrivateProfileIntW(L"perf", L"gateway_profile", 0, p);
+    s.border_sources = GetPrivateProfileIntW(L"perf", L"border_sources", 1, p);
     s.ship_combat_only = GetPrivateProfileIntW(L"perf", L"ship_combat_only", 0, p);
     s.ship_combat_only_max = GetPrivateProfileIntW(L"perf", L"ship_combat_only_max", 16, p);
     s.save_fast_format = GetPrivateProfileIntW(L"perf", L"save_fast_format", 1, p) != 0;

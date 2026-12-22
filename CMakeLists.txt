@@ -76,7 +76,7 @@ target_include_directories(design_test PRIVATE perf/include sdk)
 target_link_libraries(design_test PRIVATE minhook)
 
 add_executable(gateway_test tests/gateway_test.cpp)
-target_include_directories(gateway_test PRIVATE perf/include)
+target_include_directories(gateway_test PRIVATE perf/include sdk)
 
 foreach(target stellaris_perf stellaris_bench tooltip_test design_test gateway_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)

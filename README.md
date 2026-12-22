@@ -82,6 +82,11 @@ are off pass straight through to the engine.
   This phase runs with random numbers disabled and ships are independent of each other, so which thread updates which
   ship cannot change a result (the engine's own chunking already varies with the thread count). `0` restores the
   engine's bytes.
+- **Border distances** (`border_sources`, default `1`). While processing one country pair, searches from the same
+  country and source can reuse paths to systems already finalized by the engine. Unsettled destinations still run the
+  engine search. The original path writer publishes only the requested path and its subpaths; no search state is
+  shared between workers or country pairs. Mode `2` compares distances, hops, exact steps and cache writes, and keeps
+  the native result. This does not change fleet pathfinding.
 - **Gateway lookup** (`gateway_index`, default `1`). The country-distance and fleet searches reuse a small, thread-local
   index into the game's sorted connection and permission lists. Each shortcut checks the current IDs; uncertain answers
   use the original lookup. The engine still visits the same neighbours in the same order and computes the path costs.
@@ -510,6 +515,7 @@ clones.
 | `ship_parallel_chunk` | `16` | ships per chunk of the per-ship parallel update (`0` = the engine's `ships / tasks / 3`); the old key `fleet_parallel_grain1` is still read (`1` = this default, `0` = off) |
 | `gateway_index` | `1` | Search-local gateway membership checks: `0` native, `1` indexed, `2` verify both paths |
 | `gateway_profile` | `0` | `1` kernel timing histograms, `2` also log border queries (large diagnostic files) |
+| `border_sources` | `1` | Border search prefixes: `0` native, `1` reuse finalized nodes, `2` verify. Timings via `gateway_profile=1` |
 | `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed) |
 | `fleet_daily_dead_code` | `1` | the fleets' daily update without an array nobody reads and a leader lookup whose result is dropped |
 | `ship_combat_only` | `0` | experimental: the per-ship update for the fighting ships alone; `2` verify, `3` / `4` measurements; measured no gain over `ship_parallel_chunk` |
