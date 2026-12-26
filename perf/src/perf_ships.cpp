@@ -1,4 +1,5 @@
 #include "perf_ships.hpp"
+#include "perf_micro.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -179,6 +180,7 @@ void Verify(void* a, void* b) {
 void Fighting(void* a, void* b);
 
 void Detour(void* a, void* b) {
+    micro::BeforeShips();
     const int mode = g_mode.load(std::memory_order_relaxed);
     if (mode == 4) {
         g_ticks.fetch_add(1, std::memory_order_relaxed);
@@ -293,6 +295,7 @@ void Fighting(void* a, void* b) {
 }
 
 void BodyDetour(void* ship, uint32_t rng, const void* participants) {
+    micro::ShipRead(ship, participants);
     if (g_recording.load(std::memory_order_relaxed)) {
         const uint32_t k = g_record_count.fetch_add(1, std::memory_order_relaxed);
         if (k < kRecords) g_records[k] = Record{ ship, rng, g_has_combat(ship) };
@@ -325,7 +328,9 @@ bool Install(uintptr_t base) {
 double g_ms_per_cycle = 0;
 std::string Stats(double ms_per_cycle);
 
-void SetMode(int mode, int serial_max, int chunk) {
+bool BodyEnabled() { return g_body_enabled; }
+
+void SetMode(int mode, int serial_max, int chunk, bool verify_participants) {
     g_setting_chunk = chunk;
     if (!g_installed) return;
     if (serial_max < 0) serial_max = 0;
@@ -339,8 +344,8 @@ void SetMode(int mode, int serial_max, int chunk) {
         for (int k = 0; k < kSweepCount; ++k) g_sweep_cycles[k].store(0), g_sweep_ticks[k].store(0);
     }
     g_serial_max.store(serial_max);
-    const bool want_body = mode == 2;
-    if (want_body && !g_records) g_records = (Record*)VirtualAlloc(nullptr, sizeof(Record) * kRecords, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    const bool want_body = mode == 2 || (verify_participants && g_body_hook);
+    if (mode == 2 && !g_records) g_records = (Record*)VirtualAlloc(nullptr, sizeof(Record) * kRecords, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (want_body != g_body_enabled) {
         const LPVOID body = (LPVOID)(g_base + sdk::fn::CShip_MicroUpdateParallel);
         if (want_body) {

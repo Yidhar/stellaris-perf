@@ -258,6 +258,12 @@ are off pass straight through to the engine.
   gone, and a block's contents are never assumed to be zero (`operator new` does not promise that either). A block is
   only reused when the heap still reports it large enough. Switching the key off removes the hooks and returns the
   cached blocks to the heap.
+- **Strike craft at capacity** (`carrier_full_fastpath`). Outside combat, the plugin checks the current
+  modifiers and skips the update only if both the craft count and launch timer are already at their limits.
+- **Empty combat participant entries** (`participant_empty_build`). When all seven arrays own no storage
+  and the home slot is vacant, the plugin constructs the empty value directly. Collisions, resizing and
+  nonempty entries still go through the engine. Both options default to `1`; `2` verifies the shortcut
+  against the engine and keeps the engine's result.
 - **Combat participants shared, not copied** (`combat_no_copy`). The engine's parallel ship update looks up each
   ship's fleet in its combat-participants table and, for a fleet that has an entry, deep-copies the entry (seven arrays,
   each as long as the number of ships in the system) for every ship, only to pass it as a read-only argument to
@@ -433,6 +439,65 @@ are off pass straight through to the engine.
   leave less main-thread time for simulation. This controls when ordinary and inserted frames are due, not
   the fps you will get. It does not write graphics settings or `settings.txt`.
 
+- **Leaving a large battle** (`system_exit_batch`, default `1`). When the view leaves a system, the game destroys its
+  particles, meshes and strike crafts one by one and searches an unsorted list for each of them, so the time grows with
+  the square of their number. The plugin finds each object through a table and closes the gaps in the list once at the
+  end. The lists keep the same objects in the same order, and destruction itself is still the game's own. In a fight
+  with 240,000 particles and 32,000 strike crafts the exit froze the game for 11 to 17 seconds and now takes about 0.5.
+  Leaving an ordinary system takes the same few frames as before. Mode `2` also compares every list with what the
+  game's loop would have left (slow, for testing).
+- **Strike craft trails** (`craft_trail_batch`, default `1`). The game gives each strike craft's trail three small vertex
+  buffers, writes one of them whenever the craft moves and draws it with a call of its own: tens of thousands of
+  writes and calls per frame in a large fight. All trails use the same shader and states and are drawn in a row, so the
+  plugin joins the strips into one or two large buffers and draws them with one call each: the same triangles, in the
+  same order. In two running battles with 33,000 and 42,000 crafts frames were 30 and 36 ms (9%) shorter. New crafts
+  get no buffers of their own, so entering such a fight takes under one second (1 to 6 with only this option off, 10 to
+  18 in the plain game) and several GB of memory are saved there. If a large buffer cannot be had, each craft's own
+  buffer is written and the game draws as usual. Mode `2` draws the game's way and compares the joined strips with the
+  crafts' data, their buffers and now and then the picture (slow, for testing). Setting `1` to `0` during a large
+  fight stops the game for a few frames, because every craft needs buffers of its own again.
+- **Strike craft lookup** (`craft_lookup`, default `1`). When a strike craft shoots, the game looks for the shooter's
+  graphics by walking the list of every craft on screen from the front. The plugin finds the entry through a table of ids.
+  It follows the two engine functions that add and return crafts and rebuilds the table whenever the list's length says
+  that something else has happened. It saved 20 ms (5%) per frame in the battle with 42,000 crafts and nothing measurable
+  in the other, where the game does this search far less often. Mode `2` compares every answer with the game's own search and uses
+  the game's (slow, for testing).
+- **Strike crafts in flocks** (`craft_display`, default `2`). For every strike craft on screen the game keeps a tree of objects
+  (hull, engine flames, trail) and moves them one after another. The plugin keeps the crafts of a battle in compact arrays, moves
+  them on several threads, and hands the finished matrices to the drawing. `1` shows the paths the game itself would show; `2`
+  lets the crafts fly in flocks: they keep their distance, follow their neighbours, bank in turns, and stay close to where the
+  battle has them (`flock_*` settings, taken over at once). Only the picture changes: shots, targets, hits, losses and saves are
+  the game's. Crafts built in a way the plugin does not know, for example with something a mod has attached to them, are left to
+  the game. `0` turns it off, also while the game runs; `3` shows the game's own display and compares it with
+  what `1` would show.
+- **Strike craft engine flames** (`craft_exhaust`, default `1`). Some ship sets give every strike craft five to seven particle
+  emitters. The game simulates each particle of each of them every frame and copies all of them to the graphics card. The
+  plugin runs the game's own simulation once per kind of flame, keeps what 512 particles did from birth to death, and lets
+  the graphics card look up which of them are alive for each craft, from its place and the time. Number, size, colour and
+  movement of the particles are the game's; which particle appears when differs. This only helps strike crafts whose flames
+  are particles: in the base game those of the crusader, mindwarden and psionic ship sets, and those mods build the same
+  way. The flames of ships and the effects of weapons are not touched. Kinds of flame the plugin cannot do stay the game's,
+  with the reason in the log. Needs `craft_display` `1` or `2` and `particle_batch`. `0` turns it off, also while the game runs.
+- **Models drawn together** (`mesh_instances`, default `1`). For every hull, turret and other model the game writes a small
+  buffer, binds it and issues a draw call. The plugin writes the values of the whole list into one large buffer, on
+  several threads, and draws neighbours in the list that differ in nothing but those values with one call: the same
+  triangles, in the same order. The shaders for that are made in memory from the text the game itself compiles, in the
+  background; until a pair is ready, or if a mod's shader has a form the plugin does not know, those models are drawn
+  one by one as before. The compiled shaders are kept in the plugin folder, `data\shader_cache`, so the next start only
+  reads them. Deleting that folder is safe. It needs Direct3D 11.1, which every supported Windows has; without it, or
+  when the driver refuses a buffer, the game draws. The game has to start with the plugin: injected later, it has not
+  seen the shader texts. Mode `2` draws one pass in seventeen both ways and compares the pictures byte for byte (slow,
+  for testing).
+- **Ships with very many turrets** (`turret_store`, default `1`). Some mods have super-large ships with several hundred turrets
+  each. The game keeps a handful of objects for every turret and goes through all of them five or six times a frame, on one
+  thread, even when nothing fires. For ship sections with many turrets (`turret_store_from`, default 16) the plugin keeps them
+  in one compact table, turns them on several threads, and writes their matrices straight into the buffer that `mesh_instances`
+  draws from; the game's own walks see one turret of each kind and those that fire, charge or show an effect at the moment.
+  Turrets keep turning, aiming and firing. The direction shown can differ slightly from the game's, because a spot that many
+  turrets aim at is looked up once per frame. Battles and saves are not affected. Ships with fewer turrets, and turrets of a
+  form the plugin does not know, stay with the game (the reasons are counted in the log). When the plugin cannot draw a list
+  itself, it hands every turret to the game's own drawing, so none disappears. `0` turns it off, also while the game runs; `2`
+  lets the game do everything and compares the table with it.
 - **2D tree prefetch** (`frame_tree_prefetch`, default `1`). While inserting a frame on the main thread, the plugin uses
   the previous walk's address order to ask the CPU for node memory 24 visits ahead. Only prefetch instructions
   use these predictions. The game still follows the current links, checks visibility and clipping, and builds
@@ -441,6 +506,42 @@ are off pass straight through to the engine.
   often the address at a given position changed. It does not draw twice. The plugin checks the bytes of the
   loop and visibility call at load time. In [three saves](bench/RESULTS.md#2d-tree-prefetch-stellaris-462)
   the walk itself took about half as long, not the entire frame.
+
+- **Particle batches in large battles** (`particle_batch`, default `1`). The engine draws neighbouring emitters of one
+  particle type together only while their two scale values are bit for bit the same. In a large fight most of them
+  differ only by rounding (at most 4 steps of a float), so nearly every emitter becomes its own draw call. The plugin
+  keeps such emitters in one batch. It does this only for particle types whose every layer it has just seen drawn
+  as purely additive, without depth writes, in the same pass; all others keep the engine's batches. No particle is
+  skipped, simplified, reordered within its layer or reused from an earlier frame. Mode `2` also compares every
+  instance and matrix with the engine's own batches (slow, for testing).
+- **Particle scales computed once** (`particle_scale_once`, default `1`). For an attached emitter the engine computed
+  the scale twice in a row and overwrote the first result unread. The first computation is skipped. Mode `2` checks this at
+  every emitter.
+- **Memory hints while drawing particles** (`particle_prefetch`, default `1`). The loop over a type's emitters spends
+  most of its time waiting for memory. The plugin asks the CPU in advance for the data of the next four emitters. These are
+  hints only: what is drawn, and in which order, does not change.
+
+  With all three, frames in the two measured extreme battles (about 2,000 ships fighting in the larger one, 370–800 ms
+  per frame) were about 30% shorter: 377 to 254 ms paused and 515 to 363 ms running in the cleaner of the two. The
+  gain falls with the number of particle emitters on screen (about 10% with the camera close in), and in ordinary views
+  there is no measurable difference. Most of it comes from the batches and the memory hints. Measured on one machine
+  (Ryzen 9 7950X).
+
+- **Galaxy map interpolation** (`galaxy_decouple`, on by default). On the galaxy map the game draws a source frame
+  ten times a second (`galaxy_keyframe_hz=10`), and a second D3D11 device fills in between two of them at the
+  display's rate, so the picture stays smooth however long the game's own frames take. It is for the picture only: no
+  faster simulation could be measured, neither against native drawing nor with 10 against 30 source frames. While there is
+  input in the game's window or the camera moves, the source rate is at least 30 Hz. Icon groups move together, the
+  sky is treated separately and the HUD is the newest one. The picture stops at the last frame if the game stalls.
+  Set `galaxy_decouple=0` to return to native rendering; allow about two seconds for a reload. This does not change
+  the normal `render_rate` setting, which still applies inside systems.
+
+  Allow roughly 0.5–0.6 GiB of extra video memory at 1080p. The prototype measured about 47 ms of
+  additional camera latency (68 vs 21 ms). During a pan, clicks can miss by tens of pixels because the
+  engine still picks against its current camera. Stop before selecting. Heavy mods may see no speedup.
+  Requires windowed or borderless DX11 and DirectComposition. System views, exclusive fullscreen,
+  unsupported layouts or devices and insufficient memory use native rendering. Compatibility
+  with overlays (Steam's included) is not guaranteed: what they draw may stay hidden behind the interpolated map.
 
 ### Optional
 
@@ -533,6 +634,8 @@ clones.
 | `alloc_cache` | `1` | large-block recycler for the engine's `operator new` / `free` |
 | `alloc_cache_mb` | `8` | most memory each thread keeps cached (MB, `0` = off) |
 | `combat_no_copy` | `1` | share the combat participants table's object instead of copying it per ship |
+| `carrier_full_fastpath` | `1` | skip non-combat strike craft updates at both current limits; 0 engine, 1 fast, 2 verify and use engine results |
+| `participant_empty_build` | `1` | construct empty combat participant entries in vacant home slots; 0 engine, 1 fast, 2 verify and use engine results |
 | `colony_monthly_batch` | `2` | colony monthly pass: `1` forced refreshes once at the end, flush held; `2` also the colony's node frozen during its pass |
 | `pop_jobs_single_pass` | `1` | monthly pop-job assignment once instead of twice (the engine's second call is one more iteration over the first's result) |
 | `pop_faction_batch` | `2` | a faction's support and approval recomputed once per faction at the end of a window instead of after every pop move in it: `1` each pop-job pass, `2` the whole monthly colony update; `0` the engine's calls; `3` / `4` verify |
@@ -546,7 +649,22 @@ clones.
 | `save_fast_format` | `1` | the numbers of a save file formatted by plain integer code instead of the runtime's printf (same text) |
 | `save_fast_writer` | `1` | the text of a save file put into the memory file without the engine's per-token temporaries, virtual size query, append and runtime memcpy (same bytes) |
 | `render_rate` | `60` | in-game refresh timer: `0` use the engine's timer, `-1` use `refreshRate`, positive = Hz |
+| `galaxy_decouple` | `1` | galaxy map interpolation: `0` native, `1` enable when supported |
+| `galaxy_keyframe_hz` | `10` | source rate while nobody touches the map: `10`, `20`, `30` or `60` Hz; other values use 10. At least 30 during input or camera movement |
+| `galaxy_profile` | `0` | set to `1` for per-frame diagnostics in `logs/galaxy.csv`; turn off after testing |
+| `system_exit_batch` | `1` | leaving a system: its objects taken out of the game's lists in one pass: `0` off, `1` on, `2` on with a full comparison |
+| `craft_trail_batch` | `1` | strike craft trails joined into a few draw calls: `0` off, `1` on, `2` the game's own drawing with a full comparison |
+| `craft_lookup` | `1` | the graphics of a strike craft that shoots, found through a table: `0` off, `1` on, `2` every answer compared |
+| `craft_display` | `2` | strike crafts on screen: `0` the game, `1` the game's paths on several threads, `2` flocks, `3` the game, compared with `1` |
+| `flock_spacing`, `flock_separation`, `flock_alignment`, `flock_cohesion`, `flock_chase`, `flock_leash`, `flock_turn`, `flock_accel`, `flock_cruise`, `flock_orbit`, `flock_bank` | see the file | how the flocks fly; explained in the settings file |
+| `craft_exhaust` | `1` | engine flames of strike crafts, where they are particles: `0` the game, `1` drawn by the graphics card from place and time |
+| `turret_store` | `1` | ships with very many turrets kept in a compact table: `0` off, `1` on, `2` the game does everything and the table is compared |
+| `turret_store_from` | `16` | turrets a ship section must have for `turret_store` |
+| `mesh_instances` | `1` | models: values of all objects written at once, alike neighbours in one draw call: `0` off, `1` on, `2` on, now and then drawn both ways and compared |
 | `frame_tree_prefetch` | `1` | 2D tree memory hints in inserted frames: `0` off, `1` on, `2` on with address-order checks |
+| `particle_batch` | `1` | additive particle emitters whose scales differ only by rounding share a draw call: `0` off, `1` on, `2` on with a full comparison |
+| `particle_scale_once` | `1` | skip the first of two scale computations per attached emitter: `0` off, `1` on, `2` on with checks |
+| `particle_prefetch` | `1` | memory hints for the next few emitters while drawing particles: `0` off, `1` on |
 | `tick_render_fps` | `0` | extra fps cap on inserted frames inside a tick (`0` = off) |
 | `render_cap_between_ticks` | `0` | extend that cap to inserted frames between ticks while running (`0` off, `1` on) |
 | `fleet_manager_cache` | `1` | cache fleet military power in the fleet manager window |

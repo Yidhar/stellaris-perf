@@ -1,4 +1,8 @@
 #include "perf_phase.hpp"
+#include "perf_exhaust.hpp"
+#include "perf_instances.hpp"
+#include "perf_view.hpp"
+#include "perf_micro.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_gateway.hpp"
 #include "perf_hooks.hpp"
@@ -194,9 +198,10 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     // observations too (profiling only, never part of a simulation decision).
     int prior_stage = 0;
     if constexpr (P >= kMicro && P <= kAi) prior_stage = gateway::SetStage(P);
+    if constexpr (P == kMicro) micro::Begin();
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
     const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
-    if constexpr (P == kApp) startup::OnAppUpdate();  // the game start is over (perf_startup.hpp)
+    if constexpr (P == kApp) startup::OnAppUpdate(), instances::OnAppUpdate(exhaust::Asked());  // the game start is over (perf_startup.hpp)
     SharedStats* shared = nullptr;
     if constexpr (P == kSave) {  // the save's window, for a sampling profiler outside the game (perf_shared.hpp)
         if ((shared = Shared()) != nullptr) {
@@ -226,6 +231,7 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
         Exit(opened);
     }
     if constexpr (P == kGui2) EndWalk(kInputWalk, input_start);
+    if constexpr (P == kMicro) micro::End();
     if constexpr (P >= kMicro && P <= kAi) gateway::SetStage(prior_stage);
     if constexpr (P == kSave) {
         if (shared) InterlockedExchange((volatile LONG*)&shared->save_active, 0);
@@ -254,6 +260,7 @@ struct Target {
 using ShipFn = void (*)(void*, float, float, const void*);
 using TreeFn = void (*)(void*, const void*, void*, const void*, void*, void*, void*);
 ShipFn g_ship_update;
+bool g_ship_shared = false;  // the hook is perf_view's
 TreeFn g_tree_update;
 thread_local int t_tree_depth = 0;
 
@@ -369,7 +376,8 @@ bool Install(uintptr_t base) {
         }
         ++hooked;
     }
-    g_ship_clock = PrepareClock(sdk::fn::CShipGraphicsManager_Update, "\x48\x8b\xc4\x48\x89\x58\x08", (void*)&ShipUpdate, (void**)&g_ship_update);
+    g_ship_shared = view::ShareShips(&ShipUpdate, &g_ship_update);
+    g_ship_clock = !g_ship_shared && PrepareClock(sdk::fn::CShipGraphicsManager_Update, "\x48\x8b\xc4\x48\x89\x58\x08", (void*)&ShipUpdate, (void**)&g_ship_update);
     g_tree_clock = PrepareClock(sdk::fn::CGuiGraphics_Render2dTree, "\x4d\x85\xc0\x0f\x84\x13\x04", (void*)&TreeUpdate, (void**)&g_tree_update);
     g_installed.store(hooked > 0);
     Log("phase: %d of %d entry points hooked", hooked, (int)(sizeof kTargets / sizeof kTargets[0]));
@@ -387,6 +395,7 @@ bool Install(uintptr_t base) {
 
 void SetEnabled(bool on) {
     if (on == g_on.load()) return;
+    if (g_ship_shared) view::ShipsTimer(on);
     ToggleClock(g_ship_clock, sdk::fn::CShipGraphicsManager_Update, on);
     ToggleClock(g_tree_clock, sdk::fn::CGuiGraphics_Render2dTree, on);
     if (on) g_ndays.store(0);  // a fresh table; the main thread resets its accumulators on its next tick

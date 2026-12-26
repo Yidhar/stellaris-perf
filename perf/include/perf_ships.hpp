@@ -34,7 +34,8 @@ namespace perf::ships {
 //      afterwards ship_parallel_chunk is in effect again
 // `chunk` is that setting, for mode 4 to put back.
 bool Install(uintptr_t base);
-void SetMode(int mode, int serial_max, int chunk);
+void SetMode(int mode, int serial_max, int chunk, bool verify_participants = false);
+bool BodyEnabled();
 bool Installed();
 std::string Stats(double ms_per_cycle);
 

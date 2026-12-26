@@ -15,6 +15,8 @@ void SetProbe(bool on);
 // as the simulation is running (a tick ended in the last 250 ms). Those calls are about half of all RenderFrame time.
 void SetCapAll(bool on);
 bool CapAll();
+// The simulation is running: a tick ended within the last 250 ms.
+bool Running();
 
 void TickBegin();
 void TickEnd();

@@ -168,11 +168,13 @@ INI_OFF = {"frame_smoothing": -1, "opinion_cache": 0, "rule_cache": 0, "fleet_ma
            "latest_design_cache": 0, "design_upkeep_once": 0, "tooltip_cache": 0, "tooltip_cache_ms": 250, "flag_simd": 0,
            "flag_expiry_skip": 0, "profile": 0, "rule_profile": 0, "modifier_flush": 0, "modifier_flush_max": 32,
            "ship_parallel_chunk": 0, "scope_profile": 0, "alloc_cache": 0, "alloc_cache_mb": 8, "combat_no_copy": 0,
+           "carrier_full_fastpath": 0, "participant_empty_build": 0,
            "colony_monthly_batch": 0, "pop_jobs_single_pass": 0, "pop_faction_batch": 0, "pop_jobs_node_batch": 0,
            "pop_jobs_flush_first": 0, "node_trace": 0, "modifier_cascade_gate": 0, "ai_parallel_lpt": 0,
            "ai_weight_cache": 0, "ai_nested_inline": 0, "save_fast_format": 0, "save_fast_writer": 0, "tick_render_fps": 0,
-           "frame_tree_prefetch": 0, "frame_wait_profile": 0, "gateway_index": 0, "gateway_profile": 0, "border_sources": 0,
+           "frame_tree_prefetch": 0, "particle_batch": 0, "particle_scale_once": 0, "particle_prefetch": 0, "system_exit_batch": 0, "craft_trail_batch": 0, "craft_lookup": 0, "frame_wait_profile": 0, "gateway_index": 0, "gateway_profile": 0, "border_sources": 0,
            "design_static": 0, "design_profile": 0, "gateway_prune": 0,
+           "galaxy_decouple": 0, "galaxy_keyframe_hz": 30, "galaxy_profile": 0,
            "render_rate": 0, "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
 
 

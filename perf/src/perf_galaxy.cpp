@@ -1,0 +1,323 @@
+#include "perf_galaxy.hpp"
+#include "perf_render.hpp"
+#include "perf_tweaks.hpp"
+#include "galaxy/capture.hpp"
+#include "galaxy/engine.hpp"
+#include "galaxy/shaders.hpp"
+#include "MinHook.h"
+#include <intrin.h>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace perf::galaxy {
+
+std::atomic<bool> polling{};
+namespace {
+std::atomic<bool> requested{}, profile{};
+std::atomic<int> rate{30};
+std::atomic<uint64_t> revision{};
+Address image;
+std::atomic<unsigned> presents{};
+bool installed, active, blocked;
+
+using PresentFn = bool (*)(void*);
+using UpdateFn = void (*)(Address, Address, Address, Address, Address, float);
+using PostFn = void (*)(Address, float);
+using PrimitiveFn = Address (*)(Address, Address, Address, Address, Address, Address, Address);
+using DrawFn = void (*)(Address, int, unsigned);
+using IndexedFn = void (*)(Address, int, unsigned, int);
+
+PresentFn present;
+UpdateFn update;
+PostFn post;
+PrimitiveFn primitives[5];
+DrawFn draw, instanced, dispatch;
+IndexedFn indexed;
+
+// Hook the engine's DX11 wrappers, not any DXGI/COM vtable. The original
+// engine call presents exactly once, including any pre-existing overlay chain.
+// A DirectComposition swap chain never goes through this engine wrapper.
+bool OnPresent(void* renderer) {
+    static thread_local bool inside = false;
+    if (inside)
+        return present(renderer);
+    inside = true;
+    presents.fetch_add(1);
+    const auto object = reinterpret_cast<Address>(renderer);
+    SourcePresent(object);
+    const bool ok = present(renderer);
+    SourceReturned(object, ok);
+    presents.fetch_sub(1);
+    inside = false;
+    return ok;
+}
+
+void OnUpdate(Address self, Address b, Address c, Address d, Address e, float step) {
+    const bool camera = IsOwner() && Address(_ReturnAddress()) == image + sdk::site::Galaxy_updateSite;
+    update(self, b, c, d, e, step);
+    if (camera)
+        Camera(self, step);
+}
+void OnPost(Address owner, float dt) {
+    post(owner, dt);
+    if (IsOwner())
+        Icons(owner);
+}
+
+template <int Kind> Address Primitive(Address self, Address b, Address c, Address d, Address e, Address f, Address g) {
+    auto fn = primitives[Kind];
+    if (!IsOwner())
+        return fn(self, b, c, d, e, f, g);
+    const auto previous = widget;
+    const bool text = isText;
+    widget = self;
+    isText = Kind == 1;
+    auto result = fn(self, b, c, d, e, f, g);
+    widget = previous;
+    isText = text;
+    return result;
+}
+UINT Count(Address object, int count, ptrdiff_t field) {
+    return count > 0 ? UINT(count) : engine::Read<UINT>(object, field);
+}
+void OnDraw(Address self, int n, unsigned start) {
+    draw(self, n, start);
+    if (IsOwner())
+        CaptureDraw(self, Address(_ReturnAddress()) - image,
+                    {DrawKind::Plain, Count(self, n, engine::vertexCount), start, 1});
+}
+void OnIndexed(Address self, int n, unsigned unused, int baseVertex) {
+    indexed(self, n, unused, baseVertex);
+    if (IsOwner())
+        CaptureDraw(self, Address(_ReturnAddress()) - image,
+                    {DrawKind::Indexed, Count(self, n, engine::indexCount), UINT(baseVertex), 1});
+}
+void OnDispatch(Address self, int n, unsigned instances) {
+    auto old = instancedSite;
+    instancedSite = Address(_ReturnAddress()) - image;
+    dispatch(self, n, instances);
+    instancedSite = old;
+}
+void OnInstanced(Address self, int n, unsigned instances) {
+    instanced(self, n, instances);
+    if (IsOwner()) {
+        auto pc = Address(_ReturnAddress()) - image;
+        if (pc == sdk::site::Galaxy_instancedReturn)
+            pc = instancedSite;
+        CaptureDraw(self, pc, {DrawKind::Instanced, Count(self, n, engine::indexCount), 0, instances});
+    }
+}
+struct Hook {
+    Address rva;
+    void* detour;
+    void** original;
+};
+template <class T> Hook Link(Address rva, T hook, T* original) {
+    return {rva, reinterpret_cast<void*>(hook), reinterpret_cast<void**>(original)};
+}
+const Hook hooks[]{
+    Link(sdk::fn::Galaxy_present, OnPresent, &present),
+    Link(sdk::fn::Galaxy_updateRva, OnUpdate, &update),
+    Link(sdk::fn::Galaxy_postCameraIp, OnPost, &post),
+    Link(sdk::fn::Galaxy_draw, OnDraw, &draw),
+    Link(sdk::fn::Galaxy_drawIndexed, OnIndexed, &indexed),
+    Link(sdk::fn::Galaxy_instancedDispatch, OnDispatch, &dispatch),
+    Link(sdk::fn::Galaxy_drawInstanced, OnInstanced, &instanced),
+    Link(sdk::fn::Galaxy_primIp, Primitive<0>, &primitives[0]),
+    Link(sdk::fn::Galaxy_textPrimIp, Primitive<1>, &primitives[1]),
+    Link(sdk::fn::Galaxy_portraitAIp, Primitive<2>, &primitives[2]),
+    Link(sdk::fn::Galaxy_portraitBIp, Primitive<3>, &primitives[3]),
+    Link(sdk::fn::Galaxy_panelIp, Primitive<4>, &primitives[4]),
+};
+
+const char* Verify() {
+    __try {
+        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+        if (nt->FileHeader.TimeDateStamp != sdk::kExeTimestamp)
+            return "executable timestamp";
+        auto size = nt->OptionalHeader.SizeOfImage;
+        for (const auto& sig : engine::signatures) {
+            if (!sig.length || sig.anchor >= size || sig.length > sig.anchor ||
+                (!sig.preceding && sig.length > size - sig.anchor))
+                return sig.name;
+            auto* bytes = reinterpret_cast<const uint8_t*>(image + sig.anchor - (sig.preceding ? sig.length : 0));
+            uint32_t hash = 2166136261u;
+            for (size_t i = 0; i < sig.length; ++i)
+                hash = (hash ^ bytes[i]) * 16777619u;
+            if (hash != sig.hash)
+                return sig.name;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return "inaccessible code";
+    }
+    return nullptr;
+}
+
+bool Switch(bool on) {
+    if (active == on)
+        return true;
+    if (on) {
+        if (auto why = Verify()) {
+            ReportFailure(why);
+            return false;
+        }
+        if (!installed) {
+            size_t n = 0;
+            for (const auto& h : hooks) {
+                if (MH_CreateHook(reinterpret_cast<void*>(image + h.rva), h.detour, h.original) != MH_OK) {
+                    while (n)
+                        MH_RemoveHook(reinterpret_cast<void*>(image + hooks[--n].rva));
+                    ReportFailure("failed to prepare private capture hooks");
+                    return false;
+                }
+                ++n;
+            }
+            installed = true;
+        }
+    }
+    bool ok = true;
+    for (const auto& h : hooks) {
+        auto* p = reinterpret_cast<void*>(image + h.rva);
+        if ((on ? MH_QueueEnableHook(p) : MH_QueueDisableHook(p)) != MH_OK)
+            ok = false;
+    }
+    if (!ok || MH_ApplyQueued() != MH_OK) {
+        for (const auto& h : hooks)
+            MH_QueueDisableHook(reinterpret_cast<void*>(image + h.rva));
+        MH_ApplyQueued();
+        ReportFailure("failed to switch private capture hooks");
+        return false;
+    }
+    active = on;
+    return true;
+}
+
+// Each queue has exactly one producer. The INI worker, never a render
+// callback, performs file I/O. A full queue drops diagnostics, not frames.
+struct Trace {
+    static constexpr unsigned mask = 4095;
+    Reading rows[mask + 1];
+    std::atomic<unsigned> head{}, tail{}, lost{};
+    void push(const Reading& r) noexcept {
+        unsigned pos = head.load(std::memory_order_relaxed);
+        if (pos - tail.load(std::memory_order_acquire) > mask) {
+            ++lost;
+            return;
+        }
+        rows[pos & mask] = r;
+        head.store(pos + 1, std::memory_order_release);
+    }
+    void write(FILE* f, const char* kind) {
+        unsigned pos = tail.load(std::memory_order_relaxed);
+        const auto end = head.load(std::memory_order_acquire);
+        while (pos != end) {
+            const auto& r = rows[pos++ & mask];
+            if (f)
+                fprintf(f, "%s,%.5f,%llu,%d,%d,%d,%d,%d,%.6f,%.6f\n", kind, r.time, (unsigned long long)r.seq, r.rate,
+                        r.reason, r.visible, r.groups, r.hud, r.work, r.wait);
+        }
+        tail.store(end, std::memory_order_release);
+    }
+};
+Trace mainQueue, displayQueue;
+bool newFile = true;
+void Flush() {
+    if (mainQueue.head == mainQueue.tail && displayQueue.head == displayQueue.tail)
+        return;
+    auto dir = LogDirectory();
+    FILE* f = dir.empty() ? nullptr : _wfopen((dir + L"\\galaxy.csv").c_str(), newFile ? L"wb" : L"ab");
+    if (f && newFile) {
+        fputs("kind,t,seq,hz,reason,visible,groups,hud,work,wait\n", f);
+        newFile = false;
+    }
+    mainQueue.write(f, "main");
+    displayQueue.write(f, "display");
+    if (f)
+        fclose(f);
+    unsigned lost = mainQueue.lost.exchange(0) + displayQueue.lost.exchange(0);
+    if (lost)
+        Log("galaxy: skipped %u diagnostic samples", lost);
+}
+} // namespace
+
+bool Requested() noexcept {
+    return requested.load(std::memory_order_acquire);
+}
+int RequestedRate() noexcept {
+    return rate.load(std::memory_order_relaxed);
+}
+bool Profiling() noexcept {
+    return profile.load(std::memory_order_relaxed);
+}
+uint64_t Revision() noexcept {
+    return revision.load();
+}
+void ReportMain(const Reading& r) noexcept {
+    mainQueue.push(r);
+}
+void ReportPresent(double before, double after, int reason, uint64_t seq, int hz) noexcept {
+    displayQueue.push({before, after - before, 0., seq, hz, reason, 1, 0, 0});
+}
+void ReportFailure(const char* text) noexcept {
+    Log("galaxy: disabled for exe %08X: %s", sdk::kExeTimestamp, text);
+}
+void Configure(uintptr_t base, bool on, int hz, bool diagnostics) {
+    rate = hz;
+    profile = diagnostics;
+    if (on == Requested())
+        return;
+    if (on) {
+        if (blocked)
+            return;
+        if (!render::RateInstalled()) {
+            ReportFailure("native rate check unavailable");
+            blocked = true;
+            return;
+        }
+        if (!PrepareCompute()) {
+            ReportFailure("compute shader compilation");
+            blocked = true;
+            return;
+        }
+        image = base;
+        if (!active) {
+            CaptureStart(image);
+            if (!Switch(true)) {
+                blocked = true;
+                return;
+            }
+        }
+        ++revision;
+        requested = true;
+        polling = true;
+    } else {
+        requested = false;
+        ++revision;
+    }
+    Log("galaxy: requested=%d galaxy_keyframe_hz=%d profile=%d", on, hz, diagnostics);
+}
+void Service() {
+    if (active && !Requested() && Drained()) {
+        Switch(false);
+        polling = false;
+    }
+    Flush();
+}
+void Drain() {
+    if (!active)
+        return;
+    requested = false;
+    ++revision;
+    // This function is run by the plug-in worker, not DllMain. Do not
+    // release the module while its display thread or native detour is live.
+    while (!Drained())
+        Sleep(10);
+    Switch(false);
+    polling = false;
+    while (presents.load() != 0)
+        Sleep(1);
+    Flush();
+}
+} // namespace perf::galaxy

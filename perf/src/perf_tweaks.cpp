@@ -16,8 +16,18 @@
 #include "perf_writer.hpp"
 #include "perf_render.hpp"
 #include "perf_frame_walks.hpp"
+#include "perf_view.hpp"
+#include "perf_trails.hpp"
+#include "perf_craft_lookup.hpp"
+#include "perf_exhaust.hpp"
+#include "perf_flock.hpp"
+#include "perf_instances.hpp"
+#include "perf_pool.hpp"
+#include "perf_particles.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_autodesign.hpp"
+#include "perf_galaxy.hpp"
+#include "perf_micro.hpp"
 #include "perf_gateway.hpp"
 #include "perf_ui.hpp"
 #include "perf_tooltip.hpp"
@@ -1584,6 +1594,7 @@ bool Install(uintptr_t base) {
     }
     // first: when the launcher loads the plugin the game is still starting, and these act on the start
     startup::Install(base);
+    instances::InstallEarly(base);   // before the game makes its shaders, and before anybody changes the functions it checks
     // the rest is queued and enabled at the end with one thread suspension (perf_hooks.hpp)
     t_hook_batch = true;
     t_hook_queued = 0;
@@ -1632,9 +1643,17 @@ bool Install(uintptr_t base) {
         writer::Install(base);
         render::Install(base);
         walks::Install(base);
+        view::Install(base);
+        flock::Install(base);
+        exhaust::Install(base);
+        turrets::Install(base);   // before anybody changes the functions it checks
+        trails::Install(base);
+        crafts::Install(base);
+        particles::Install(base);
         frame_wait::Install(base);
         gateway::Install(base);
         autodesign::Install(base);
+        micro::Install(base);
         ui::Install(base);
         phase::Install(base);
     }
@@ -1658,6 +1677,11 @@ void Uninstall() {
     combat::Want(false);  // restored by the tick detour at the start of the next tick
     for (int i = 0; i < 300 && combat::Patched(); ++i) Sleep(10);
     gateway::Drain();
+    view::Drain();
+    flock::Drain();
+    turrets::Drain();
+    trails::Drain();
+    instances::Drain();
     MH_DisableHook(MH_ALL_HOOKS);
     // A thread can still be inside a detour (or its trampoline) that it entered before the disable.
     // The tick detour lasts a whole tick: wait until it has left and two more ticks completed (or
@@ -1668,6 +1692,10 @@ void Uninstall() {
     for (int i = 0; i < 1000 && g_in_tick.load() != 0; ++i) Sleep(10);
     Sleep(500);
     frame_wait::Shutdown();
+    trails::Shutdown();
+    exhaust::Shutdown();
+    instances::Shutdown();
+    StopThreads();
     gateway::Shutdown();
     combat::ForceRestore();  // paused game: no tick came; the workers are idle
     startup::Uninstall();
@@ -1735,11 +1763,21 @@ void Apply(const Settings& s) {
     trigger::SetMode(s.trigger_eval);
     gateway::Apply(s.gateway_index, s.gateway_profile, s.border_sources, s.gateway_prune);
     autodesign::Apply(s.design_static,s.design_profile);
-    ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk);
+    ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk, s.participant_empty_build == 2);
+    micro::Apply(s.carrier_full_fastpath, s.participant_empty_build, ships::BodyEnabled());
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
     render::SetRate(s.render_rate);
+    galaxy::Configure(g_base, s.galaxy_decouple, s.galaxy_keyframe_hz, s.galaxy_profile);
     walks::Apply(s.frame_tree_prefetch);
+    view::Apply(s.system_exit_batch);
+    trails::Apply(s.craft_trail_batch);
+    crafts::Apply(s.craft_lookup);
+    exhaust::Apply(s.craft_exhaust, (s.craft_display == 1 || s.craft_display == 2) && s.particle_batch);
+    flock::Apply(s.craft_display, s.flock);
+    instances::Apply(s.mesh_instances);
+    turrets::Apply(s.turret_store, s.turret_store_from);
+    particles::Apply(s.particle_batch, s.particle_scale_once, s.particle_prefetch);
     render::SetFps(s.tick_render_fps);
     ui::SetProbe(s.ui_probe);
     ui::SetCapAll(s.render_cap_between_ticks);
@@ -1941,7 +1979,7 @@ std::string StatsLine() {
         snprintf(head, sizeof(head), " || profile days=%.0f tick %.2f ms/day", days, g_tick_cycles.load() * k);
         prof = head + part("opinion", g_opinion_prof) + part("rule", g_rule_prof);
     }
-    return "frame_smoothing=" + std::to_string(smoothing) + " | " + walks::Stats(g_ms_per_cycle) +
+    return "frame_smoothing=" + std::to_string(smoothing) + " | " + view::Stats(g_ms_per_cycle) + " | " + trails::Stats(g_ms_per_cycle) + " | " + crafts::Stats(g_ms_per_cycle) + " | " + flock::Stats(g_ms_per_cycle) + " | " + exhaust::Stats(g_ms_per_cycle) + " | " + turrets::Stats(g_ms_per_cycle) + " | " + instances::Stats(g_ms_per_cycle) + " | " + walks::Stats(g_ms_per_cycle) + particles::Stats(g_ms_per_cycle) + " | " +
            one("opinion_cache", g_opinion_stats, g_opinion_on) +
            " | " + one("rule_cache", g_rule_stats, g_rule_on) +
            (g_rule_mode.load() == 2 ? " adaptive: " + std::to_string(g_rule_enabled_count.load()) + " rules cached, est. saving " +
@@ -1950,6 +1988,7 @@ std::string StatsLine() {
            one("fleet_manager_cache", g_fm_stats, g_fm_on) + " | " +
            one("ui_power_cache", g_fv_stats, g_fv_on) + " | " + tooltip::Stats(g_ms_per_cycle) + " | " + gui::Stats(g_ms_per_cycle) + " | " +
            design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " + gateway::Stats() + " | " + autodesign::Stats() + " | " +
+           micro::Stats(g_ms_per_cycle) + " | " +
            one("reinforce_throttle(hits=skipped)", g_reinforce_stats, g_reinforce_ms.load() > 0) + " | " +
            one("flag_simd(hits=static misses=dynamic bypass=unreadable)", g_flag_stats, g_flag_mode.load() != 0) +
            " mismatches=" + std::to_string(g_flag_mismatch.load()) + " | " +

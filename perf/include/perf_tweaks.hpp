@@ -1,4 +1,7 @@
 #pragma once
+#include "perf_boids.hpp"
+#include "perf_turrets.hpp"
+
 
 #include <cstdint>
 #include <string>
@@ -118,6 +121,8 @@ struct Settings {
     // Parallel ship update: pass the combat participants table's own SCombatParticipants to CShip::MicroUpdateParallel
     // instead of a deep copy per ship (perf_combat.hpp)
     bool combat_no_copy = true;
+    int carrier_full_fastpath = 1;
+    int participant_empty_build = 1;
     // Colony monthly pass: 1 = the forced modifier refreshes done once at the end of the pass and the manager's flush
     // held during it, 2 = also the colony's node frozen during its pass (perf_colony.hpp); 0 = off
     int colony_monthly_batch = 2;
@@ -177,8 +182,33 @@ struct Settings {
     bool save_fast_writer = true;
     // In-game display timer, not a change to the saved graphics settings. -1 = refreshRate, 0 = engine.
     int render_rate = 60;
+    bool galaxy_decouple = true;
+    int galaxy_keyframe_hz = 10;
+    bool galaxy_profile = false;
+    // Leaving a system: the particles, meshes and strike crafts destroyed in one go are taken out of the engine's arrays
+    // in one pass (perf_view.hpp); 0 = off, 1 = on, 2 = verify
+    int system_exit_batch = 1;
+    // The strike crafts' trails joined into a few large buffers and draws (perf_trails.hpp); 0 = off, 1 = on, 2 = verify
+    int craft_trail_batch = 1;
+    // A strike craft's graphics found through a table when it shoots (perf_craft_lookup.hpp); 0 = off, 1 = on, 2 = verify
+    int craft_lookup = 1;
+    // Meshes: joined constants and instanced draws (perf_instances.hpp); 0 = off, 1 = on, 2 = on, now and then drawn twice and compared
+    int mesh_instances = 1;
+    // The strike crafts' display taken over (perf_flock.hpp); 0 = off, 1 = flying as the engine has it, 2 = flocking,
+    // 3 = the engine's, with what 1 would write compared. The default comes from plugin/defaults/stellaris_perf.ini (CMakeLists.txt).
+    int craft_display = PERF_CRAFT_DISPLAY;
+    boids::Params flock;
+    // Their engine flames drawn from place and time alone (perf_exhaust.hpp); 0 = off, 1 = on. Needs craft_display 1 or 2 and particle_batch
+    int craft_exhaust = 1;
+    // Ships with very many turrets kept in a compact table (perf_turrets.hpp); 0 = off, 1 = on, 2 = verify; from: turrets a section needs
+    int turret_store = 1;
+    int turret_store_from = turrets::kLeastDefault;
     // Inserted frames: memory hints only. 0 = off, 1 = prefetch, 2 = also audit the predictions.
     int frame_tree_prefetch = 1;
+    // Large battles (perf_particles.hpp): 0 = off, 1 = on, 2 = on and every decision checked
+    int particle_batch = 1;
+    int particle_scale_once = 1;
+    int particle_prefetch = 1;  // memory hints only: 0 or 1
     // Optional extra cap for frames drawn in the middle of a tick (frame smoothing); 0 = no extra cap.
     int tick_render_fps = 0;
     // Logs how often the engine's frame function runs against the ticks (perf_ui.hpp); measurement only

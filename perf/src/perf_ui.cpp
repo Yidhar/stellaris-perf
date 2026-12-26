@@ -90,9 +90,10 @@ void SetCapAll(bool on) { g_cap_all.store(on); }
 
 bool CapAll() {
     // while the simulation is running (a tick ended within the last 250 ms); paused, in a menu or loading nothing is capped
-    if (!g_cap_all.load(std::memory_order_relaxed) || !g_tsc_per_sec) return false;
-    return (double)(__rdtsc() - g_last_tick_end) < 0.25 * g_tsc_per_sec;
+    return g_cap_all.load(std::memory_order_relaxed) && Running();
 }
+
+bool Running() { return g_tsc_per_sec && (double)(__rdtsc() - g_last_tick_end) < 0.25 * g_tsc_per_sec; }
 
 void TickBegin() { if (g_probe.load(std::memory_order_relaxed)) g_tick_begin = __rdtsc(); }
 void TickEnd() {

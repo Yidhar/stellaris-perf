@@ -1,4 +1,5 @@
 #include "perf_render.hpp"
+#include "perf_galaxy.hpp"
 #include "perf_frame_walks.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
@@ -63,7 +64,7 @@ double AdjustMargin(const void* idler, double margin, int rate) {
 
 bool NeededDetour(const void* idler, double margin) {
     if (frame_wait::enabled.load(std::memory_order_relaxed)) frame_wait::Poll(_ReturnAddress());
-    const int rate = g_rate.load(std::memory_order_relaxed);
+    const int rate = galaxy::EffectiveRate(g_rate.load(std::memory_order_relaxed));
     return g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
 }
 
@@ -130,8 +131,15 @@ bool InstallRate(uintptr_t base) {
 }
 
 void RenderDetour(void* a, void* b, void* c, void* d) {
-    const int fps = g_fps.load(std::memory_order_relaxed);
-    if (fps > 0 && (g_in_tick.load(std::memory_order_relaxed) > 0 || ui::CapAll())) {
+    int fps = g_fps.load(std::memory_order_relaxed);
+    bool between = ui::CapAll();
+    // The galaxy map's own display fills in between source frames. While nobody touches the map, the frames the engine
+    // draws without asking its refresh timer are dropped too: they are what costs the simulation's thread its time.
+    if (const int source = galaxy::EffectiveRate(0); source > 0 && source < galaxy::kMovingHz && (fps <= 0 || source < fps)) {
+        fps = source;
+        between = ui::Running();
+    }
+    if (fps > 0 && (g_in_tick.load(std::memory_order_relaxed) > 0 || between)) {
         // the engine's own timer stays "due" while frames are dropped, so this is asked at every check: rdtsc, not QPC
         const uint64_t now = __rdtsc();
         if ((double)(now - g_last) < g_tsc_per_sec / fps) {

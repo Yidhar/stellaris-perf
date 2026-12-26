@@ -13,6 +13,8 @@
 // event Local\stellaris_perf_unload_<pid> instead (bench/scripts/dllctl.py unload perf): the worker removes the
 // hooks, waits for in-flight calls to drain and unloads the DLL itself.
 #include "perf_autodesign.hpp"
+#include "perf_fault.hpp"
+#include "perf_galaxy.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_startup.hpp"
 
@@ -121,6 +123,8 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.alloc_cache = GetPrivateProfileIntW(L"perf", L"alloc_cache", 1, p) != 0;
     s.alloc_cache_mb = GetPrivateProfileIntW(L"perf", L"alloc_cache_mb", 8, p);
     s.combat_no_copy = GetPrivateProfileIntW(L"perf", L"combat_no_copy", 1, p) != 0;
+    s.carrier_full_fastpath = GetPrivateProfileIntW(L"perf", L"carrier_full_fastpath", 1, p);
+    s.participant_empty_build = GetPrivateProfileIntW(L"perf", L"participant_empty_build", 1, p);
     s.colony_monthly_batch = GetPrivateProfileIntW(L"perf", L"colony_monthly_batch", 2, p);
     s.pop_jobs_single_pass = GetPrivateProfileIntW(L"perf", L"pop_jobs_single_pass", 1, p) != 0;
     s.pop_faction_batch = GetPrivateProfileIntW(L"perf", L"pop_faction_batch", 2, p);
@@ -144,7 +148,42 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.save_fast_writer = GetPrivateProfileIntW(L"perf", L"save_fast_writer", 1, p) != 0;
     s.render_rate = GetPrivateProfileIntW(L"perf", L"render_rate", 60, p);
     if (s.render_rate < -1) s.render_rate = 0;
+    s.galaxy_decouple = GetPrivateProfileIntW(L"perf", L"galaxy_decouple", 1, p) == 1;
+    s.galaxy_keyframe_hz = GetPrivateProfileIntW(L"perf", L"galaxy_keyframe_hz", 10, p);
+    if (s.galaxy_keyframe_hz != 20 && s.galaxy_keyframe_hz != 30 && s.galaxy_keyframe_hz != 60) s.galaxy_keyframe_hz = 10;
+    s.galaxy_profile = GetPrivateProfileIntW(L"perf", L"galaxy_profile", 0, p) == 1;
+    s.system_exit_batch = GetPrivateProfileIntW(L"perf", L"system_exit_batch", 1, p);
+    s.craft_trail_batch = GetPrivateProfileIntW(L"perf", L"craft_trail_batch", 1, p);
+    s.craft_lookup = GetPrivateProfileIntW(L"perf", L"craft_lookup", 1, p);
+    s.craft_display = GetPrivateProfileIntW(L"perf", L"craft_display", PERF_CRAFT_DISPLAY, p);
+    s.craft_exhaust = GetPrivateProfileIntW(L"perf", L"craft_exhaust", 1, p);
+    const auto number = [&](const wchar_t* key, float& v, float least, float most) {   // out of range: the nearest value allowed
+        wchar_t t[32], *end = nullptr;
+        if (!GetPrivateProfileStringW(L"perf", key, L"", t, 32, p)) return;
+        const float x = wcstof(t, &end);
+        if (end != t && x == x) v = x < least ? least : x > most ? most : x;
+    };
+    number(L"flock_spacing", s.flock.spacing, .5f, 40.f);
+    number(L"flock_separation", s.flock.separation, 0.f, 5.f);
+    number(L"flock_alignment", s.flock.alignment, 0.f, 5.f);
+    number(L"flock_cohesion", s.flock.cohesion, 0.f, 5.f);
+    number(L"flock_chase", s.flock.chase, .2f, 5.f);
+    number(L"flock_turn", s.flock.turn, 20.f, 720.f);
+    number(L"flock_accel", s.flock.accel, 10.f, 1000.f);
+    number(L"flock_cruise", s.flock.cruise, 1.f, 100.f);
+    number(L"flock_orbit", s.flock.orbit, 1.f, 80.f);
+    number(L"flock_leash", s.flock.leash, 2.f, 200.f);
+    number(L"flock_bank", s.flock.bank, 0.f, 4.f);
+    s.turret_store = GetPrivateProfileIntW(L"perf", L"turret_store", 1, p);
+    s.turret_store_from = GetPrivateProfileIntW(L"perf", L"turret_store_from", perf::turrets::kLeastDefault, p);
+    s.mesh_instances = GetPrivateProfileIntW(L"perf", L"mesh_instances", 1, p);
+#ifdef PERF_TEST_FAULTS
+    perf::fault::bits = GetPrivateProfileIntW(L"perf", L"test_faults", 0, p);
+#endif
     s.frame_tree_prefetch = GetPrivateProfileIntW(L"perf", L"frame_tree_prefetch", 1, p);
+    s.particle_batch = GetPrivateProfileIntW(L"perf", L"particle_batch", 1, p);
+    s.particle_scale_once = GetPrivateProfileIntW(L"perf", L"particle_scale_once", 1, p);
+    s.particle_prefetch = GetPrivateProfileIntW(L"perf", L"particle_prefetch", 1, p);
     s.tick_render_fps = GetPrivateProfileIntW(L"perf", L"tick_render_fps", 0, p);
     s.ui_probe = GetPrivateProfileIntW(L"perf", L"ui_probe", 0, p) != 0;
     s.render_cap_between_ticks = GetPrivateProfileIntW(L"perf", L"render_cap_between_ticks", 0, p) != 0;
@@ -160,6 +199,7 @@ perf::Settings ReadIni(const std::wstring& path) {
 }
 
 [[noreturn]] void Unload() {
+    perf::galaxy::Drain();
     perf::Uninstall();
     perf::Log("stellaris_perf.dll unloading");
     CloseHandle(g_unload_event);
@@ -208,6 +248,7 @@ DWORD WINAPI Worker(LPVOID) {
             first = false;
         }
         const bool changed = perf::SetUserSettings(settings);
+        perf::galaxy::Service();
         perf::Publish();
         if (changed || ++ticks % 15 == 0) {
             perf::Log("%s", perf::StatsLine().c_str());
