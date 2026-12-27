@@ -22,5 +22,7 @@ void Drain();      // before the hooks go: everything is the engine's again
 void Forget();     // the game's thread: the map goes; the engine's objects with it
 // in place of the engine's strike craft update; false: not done, the engine's is to run
 bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float));
+bool Resident();   // the scene thread has the crafts (perf_fleet.hpp); the game's thread asks
+void Shutdown();   // after the hooks are gone
 std::string Stats(double ms_per_cycle);
 }  // namespace perf::flock

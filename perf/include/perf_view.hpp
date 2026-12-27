@@ -17,6 +17,7 @@ void Install(uintptr_t base);
 void Apply(int exit_batch);
 bool ShareCrafts();   // the strike craft update goes through perf_flock from now on, whatever exit_batch is
 bool ExitBatchOn();   // shared craft hooks must remain while system_exit_batch owns view teardown
+bool Waits();         // the updates of ships and crafts both come through here, and can wait for the next picture (perf_render.hpp)
 void StopCrafts();
 void Drain();  // before the hooks go: no removal may be pending
 std::string Stats(double ms_per_cycle);

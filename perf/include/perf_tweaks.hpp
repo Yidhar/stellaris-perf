@@ -200,6 +200,10 @@ struct Settings {
     bool galaxy_decouple = true;
     int galaxy_keyframe_hz = 10;
     bool galaxy_profile = false;
+    // The inside of a system is drawn by a thread of the plugin, at the display's own rate (perf_scene.hpp)
+    bool scene_thread = true;
+    bool scene_pause_idle = true;
+    int scene_keyframe_hz = 10;
     // Leaving a system: the particles, meshes and strike crafts destroyed in one go are taken out of the engine's arrays
     // in one pass (perf_view.hpp); 0 = off, 1 = on, 2 = verify
     int system_exit_batch = 1;

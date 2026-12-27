@@ -1,4 +1,6 @@
 #include "perf_exhaust.hpp"
+#include "perf_scene.hpp"
+#include "perf_fleet.hpp"
 #include "perf_fault.hpp"
 #include "perf_instances.hpp"
 #include "perf_shader_cache.hpp"
@@ -69,6 +71,8 @@ struct View {
     int frame = -1, serial = 0;
     bool fresh = false;
     std::vector<Record> records;
+    int promised = 0;              // room for as many: the scene thread fills them (perf_fleet.hpp)
+    std::vector<int> firsts;
     std::vector<Group> groups;
     std::vector<Address> kinds;
     std::vector<std::pair<Address, unsigned>> done;
@@ -506,14 +510,17 @@ bool Make(const D3D11_BUFFER_DESC& b, const void* data, ID3D11Buffer** to) {
     const D3D11_SUBRESOURCE_DATA i{data};
     return !fault::On(fault::kBuffer) && SUCCEEDED(g_device->CreateBuffer(&b, data ? &i : nullptr, to));
 }
-bool Put(ID3D11Buffer* b, const void* data, size_t bytes) {
+bool Put(ID3D11Buffer* b, const void* data, size_t bytes, bool crafts = false) {
     D3D11_MAPPED_SUBRESOURCE m;
     if (fault::On(fault::kMap) || FAILED(g_context->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+    if (uint64_t* keys = crafts ? scene::Keys(m.pData, (int)(bytes / sizeof(Record)), sizeof(Record), scene::kFlames) : nullptr)
+        for (size_t i = 0; i < bytes / sizeof(Record); ++i) keys[i] = 1ull << 40 | ((const Record*)data)[i].seed;
     memcpy(m.pData, data, bytes);
     g_context->Unmap(b, 0);
     return true;
 }
-bool Card(ID3D11DeviceContext* c, const std::vector<Record>& records, int serial) {
+bool Card(ID3D11DeviceContext* c, const std::vector<Record>& records, int serial, int promised = 0, const std::vector<int>* firsts = nullptr, int view = 0) {
+    if (c != g_context && g_context && scene::Real(c) == scene::Real(g_context)) Free(g_context), g_context = c, c->AddRef();   // the same one, now recorded or no longer
     if (c != g_context) {
         DropCard();
         Free(g_context);
@@ -526,9 +533,11 @@ bool Card(ID3D11DeviceContext* c, const std::vector<Record>& records, int serial
         for (int i = 0; i < kMaxQuads; ++i) for (int k = 0; k < 6; ++k) x[(size_t)i * 6 + k] = (uint16_t)(i * 4 + "\0\1\2\0\2\3"[k]);
         if (!Make({(UINT)(x.size() * 2), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0}, x.data(), &g_index)) return false;
     }
-    if (g_uploaded == serial && g_records) return true;
+    static uint64_t frame = 0;   // each frame handed to the scene thread brings its own
+    if (g_uploaded == serial && g_records && frame == scene::Frame()) return true;
+    frame = scene::Frame();
     // a buffer as large as the greatest battle would be replaced whole in every small one
-    const UINT n = (UINT)records.size();
+    const UINT n = promised ? (UINT)promised : (UINT)records.size();
     g_spare = n < g_records_room / 8 ? g_spare + 1 : 0;
     if (g_records_room < n || g_spare > 1000) {
         FreeRecords();
@@ -537,7 +546,8 @@ bool Card(ID3D11DeviceContext* c, const std::vector<Record>& records, int serial
         if (FAILED(g_device->CreateShaderResourceView(g_records, nullptr, &g_records_view))) return FreeRecords(), false;
         g_records_room = room;
     }
-    if (!Put(g_records, records.data(), records.size() * sizeof(Record))) return false;
+    if (promised) fleet::Records(g_records, view, *firsts, promised);
+    else if (!Put(g_records, records.data(), records.size() * sizeof(Record), true)) return false;
     g_uploaded = serial;
     return true;
 }
@@ -753,6 +763,7 @@ void Switch(bool on, float rate) {
     Log("craft_exhaust: %s, %llu flames of %zu crafts in %llu ms", on ? "taken over" : "given back", n, g_crafts.size(), GetTickCount64() - t);
 }
 
+double Clock() { return g_clock; }
 int Sets() { return (int)g_sets.size(); }
 Record Of(const Flames& f, const Matrix& world) { return Pack(world, g_clock - f.born, f.seed); }
 Record* Open(int view, int frame, const std::vector<int>& per, std::vector<int>& first, std::vector<std::pair<int, Address>>& proxies) {
@@ -773,21 +784,29 @@ Record* Open(int view, int frame, const std::vector<int>& per, std::vector<int>&
             proxies.push_back({At<int16_t>(kind, sdk::rt::FlightFlameType_bucket), ProxyOf(kind)});
         }
     }
-    v.records.resize(at);
+    v.records.resize(at), v.promised = 0;
     v.serial = ++g_serial, v.fresh = true;
     return v.records.data();
+}
+bool Promise(int view, int frame, const std::vector<int>& per, std::vector<std::pair<int, Address>>& proxies) {
+    std::vector<int> first;
+    if (view < 0 || view >= kViews || !g_on || g_views[view].frame == frame) return false;
+    if (!Open(view, frame, per, first, proxies)) return false;
+    View& v = g_views[view];
+    v.promised = (int)v.records.size(), v.firsts = std::move(first), v.records.clear();
+    return true;
 }
 
 void Layer(int view, Address kind, Address renderer, unsigned layer) {
     if (!g_on || g_rest || view < 0 || view >= kViews) return;
     View& v = g_views[view];
-    if (v.records.empty() || std::find(v.kinds.begin(), v.kinds.end(), kind) == v.kinds.end()) return;
+    if (v.records.empty() && !v.promised || std::find(v.kinds.begin(), v.kinds.end(), kind) == v.kinds.end()) return;
     const std::pair<Address, unsigned> key{kind, layer};
     if (std::find(v.done.begin(), v.done.end(), key) != v.done.end()) return;
     v.done.push_back(key);
     const uint64_t t = __rdtsc();
     auto* c = At<ID3D11DeviceContext*>(renderer, sdk::rt::Galaxy_contextAt);
-    if (!c || !Card(c, v.records, v.serial)) return Fail("the graphics card gave no buffer");
+    if (!c || !Card(c, v.records, v.serial, v.promised, &v.firsts, view)) return Fail("the graphics card gave no buffer");
     Film& film = *g_films[At<Address>(kind, sdk::rt::FlameKind_effect)];
     if (!film.why.empty()) return;
     Bound bound(c);
@@ -829,7 +848,8 @@ void Layer(int view, Address kind, Address renderer, unsigned layer) {
             if (!k.fixed) continue;
             const uint32_t quads = std::min<uint32_t>(k.flames * k.slots, kMaxQuads);
             if (!Put(g_constants, &k, sizeof k)) return Fail("a buffer cannot be written");
-            c->DrawIndexedInstanced(quads * 6, (UINT)g.count, 0, 0, 0);
+            if (v.promised) fleet::FlameDraw(view, g.set, quads * 6);
+            else c->DrawIndexedInstanced(quads * 6, (UINT)g.count, 0, 0, 0);
             Add(g_total.draws, 1), Add(g_total.quads, (uint64_t)quads * g.count);
         }
     }

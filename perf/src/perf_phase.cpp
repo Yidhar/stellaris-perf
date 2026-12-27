@@ -1,4 +1,6 @@
 #include "perf_phase.hpp"
+#include "perf_render.hpp"
+#include "perf_scene.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_instances.hpp"
 #include "perf_view.hpp"
@@ -204,7 +206,6 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
     if constexpr (P == kGui2) sim_prefetch::Idle();
     const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
-    if constexpr (P == kApp) startup::OnAppUpdate(), instances::OnAppUpdate(exhaust::Asked());  // the game start is over (perf_startup.hpp)
     SharedStats* shared = nullptr;
     if constexpr (P == kSave) {  // the save's window, for a sampling profiler outside the game (perf_shared.hpp)
         if ((shared = Shared()) != nullptr) {
@@ -242,6 +243,22 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     if constexpr (P == kMonthly) {
         if (shared) InterlockedExchange((volatile LONG*)&shared->monthly_active, 0);
     }
+    return r;
+}
+
+// Entities and particles: everything that moves with time but the ships' own update. While the game is paused and the scene
+// thread shows the pictures, a pass of the main loop that will hand over none leaves it to the next (perf_render.hpp).
+using AppFn = uint64_t (*)(void* self, double a, double b, void* cameras, int n, int c, void* views, int count);
+uint64_t AppDetour(void* self, double a, double b, void* cameras, int n, int c, void* views, int count) {
+    static double held_a = 0, held_b = 0;
+    if (scene::Recording() && (uintptr_t)_ReturnAddress() == g_base + sdk::site::CGameIdler_UpdateCall + 5) {
+        if (held_a + a <= render::kLongestStep && render::SpareEntities()) { held_a += a, held_b += b; return 0; }
+        a = render::Together(a, held_a), b = render::Together(b, held_b);
+    }
+    startup::OnAppUpdate(), instances::OnAppUpdate(exhaust::Asked()), scene::OnAppUpdate();  // the game start is over (perf_startup.hpp)
+    const bool opened = Enter(kApp);
+    const uint64_t r = ((AppFn)g_orig[kApp])(self, a, b, cameras, n, c, views, count);
+    Exit(opened);
     return r;
 }
 
@@ -312,7 +329,7 @@ const Target kTargets[] = {
     { kDraw, sdk::fn::CGameIdler_DrawStep, "frame draw step", (void*)&Detour<kDraw> },
     { kGui, sdk::fn::CInGameIdler_Update, "in-game idler update", (void*)&Detour<kGui> },
     { kGui2, sdk::fn::Gui_Update, "GUI update", (void*)&Detour<kGui2> },
-    { kApp, sdk::fn::Application_Update, "application update", (void*)&Detour<kApp> },
+    { kApp, sdk::fn::Application_Update, "application update", (void*)&AppDetour },
 };
 
 const char* NameOf(int p) { return p < kCount ? kNames[p] : g_extra[p - kCount].name; }

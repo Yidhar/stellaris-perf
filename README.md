@@ -559,7 +559,8 @@ installed and logs why.
   input in the game's window or the camera moves, the source rate is at least 30 Hz. Icon groups move together, the
   sky is treated separately and the HUD is the newest one. The picture stops at the last frame if the game stalls.
   Set `galaxy_decouple=0` to return to native rendering; allow about two seconds for a reload. This does not change
-  the normal `render_rate` setting, which still applies inside systems.
+  the normal `render_rate` setting, which applies wherever the game draws by itself (inside systems only with
+  `scene_thread=0`, see below).
 
   Allow roughly 0.5–0.6 GiB of extra video memory at 1080p. The prototype measured about 47 ms of
   additional camera latency (68 vs 21 ms). During a pan, clicks can miss by tens of pixels because the
@@ -567,6 +568,38 @@ installed and logs why.
   Requires windowed or borderless DX11 and DirectComposition. System views, exclusive fullscreen,
   unsupported layouts or devices and insufficient memory use native rendering. Compatibility
   with overlays (Steam's included) is not guaranteed: what they draw may stay hidden behind the interpolated map.
+- **The inside of a system on its own thread** (`scene_thread`, on by default). While a star system is in view, the game's
+  main thread no longer draws: its Direct3D calls are written down, and a thread of the plugin plays them at the
+  display's rate, with the camera, ships, turrets, strike crafts, their trails and flames moved on between the last two
+  frames of the game. The game itself hands over ten frames a second (`scene_keyframe_hz=10`), at least 30 while there is
+  input in its window or the camera moves, and has the rest of its time for the simulation. Measured with the option
+  switched on and off in turn within one session, speed 5, all other options on in both, Ryzen 9 7950X, 60 Hz
+  ([measurements](bench/RESULTS.md#the-inside-of-a-system-on-its-own-thread-scene_thread-stellaris-462)):
+
+  | Scene | shown fps | ms per game day |
+  |---|---|---|
+  | calm system, late save | 44 → 60 | 274 → 220 |
+  | ordinary battle (225 ships) | 35 → 60 | 177 → 158 |
+  | ships with very many turrets, 230 enemy ships | 15 → 60 | 1064 → 840 |
+  | battle with many thousand strike crafts, from the start to the end | 16 → 60 | 1390 → 950 (two battles: 0.64 and 0.76 times) |
+
+  Saves made at the same moment with the option on, off and on again are byte for byte the same. What is shown is one
+  frame of the game later than without the option (up to 0.1 s, at most about 0.03 s while you touch the view); the
+  interface moves at the game's own frames. Private memory grows by about 50 MB in a calm system, 100 to 200 MB in
+  most battles and up to about 500 MB at the height of the last one, and is given back when the system is left.
+
+  Nothing depends on which shaders or models a mod brings: what is recorded are the calls themselves. When something cannot
+  be recorded, another thread uses the game's device, the display fails or an exception occurs, the game draws by itself
+  from the next frame on and `logs/stellaris_perf.log` says why; `scene_thread=0` and `1` again gives it another try.
+  Plug-ins that hook `IDXGISwapChain::Present`, as the MCP bridge does, are still called on the game's main thread, once
+  for every frame the game hands over; so in a system they get their turn ten times a second instead of at every picture.
+  An overlay or recorder sees the pictures only if it hooks `Present1`, too: that is what the plugin's thread shows them with.
+  Exclusive fullscreen is left to the game. On the galaxy map the module is not in place at all: `galaxy_decouple`
+  has the map, `scene_thread` the systems, and each gives the device back before the other takes over.
+- **No repeated updates while paused** (`scene_pause_idle`, on by default, only with `scene_thread`). The main loop runs far
+  more often than frames are handed over, and used to bring every ship, entity and particle up to date each time. While
+  the game is paused, a pass without a frame leaves that to the next one, which makes up for the time. While it runs
+  nothing is left out: every shot and every turn of a turret is seen.
 
 ### Optional
 
@@ -691,6 +724,9 @@ clones.
 | `galaxy_decouple` | `1` | galaxy map interpolation: `0` native, `1` enable when supported |
 | `galaxy_keyframe_hz` | `10` | source rate while nobody touches the map: `10`, `20`, `30` or `60` Hz; other values use 10. At least 30 during input or camera movement |
 | `galaxy_profile` | `0` | set to `1` for per-frame diagnostics in `logs/galaxy.csv`; turn off after testing |
+| `scene_thread` | `1` | the inside of systems drawn by a thread of the plugin at the display's rate: `0` the game draws, `1` on |
+| `scene_keyframe_hz` | `10` | with it, the game's own frames per second while nobody touches the view: `10`, `20`, `30` or `60`; other values use 10. At least 30 during input or camera movement |
+| `scene_pause_idle` | `1` | with it, while paused: ships, entities and particles updated only for frames that are drawn: `0` off, `1` on |
 | `system_exit_batch` | `1` | leaving a system: its objects taken out of the game's lists in one pass: `0` off, `1` on, `2` on with a full comparison |
 | `craft_trail_batch` | `1` | strike craft trails joined into a few draw calls: `0` off, `1` on, `2` the game's own drawing with a full comparison |
 | `craft_lookup` | `1` | the graphics of a strike craft that shoots, found through a table: `0` off, `1` on, `2` every answer compared |

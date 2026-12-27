@@ -1,5 +1,6 @@
 #include "perf_galaxy.hpp"
 #include "perf_tweaks.hpp"
+#include "perf_scene.hpp"
 #include "galaxy/capture.hpp"
 #include "galaxy/engine.hpp"
 #include "galaxy/pose.hpp"
@@ -366,7 +367,7 @@ struct Capture {
         auto& s = scene;
         if (s.bad || writing < 0)
             return;
-        if (!gpu->Matches(Read<void*>(self, engine::contextAt))) {
+        if (!gpu->Matches(scene::Real(Read<void*>(self, engine::contextAt)))) {
             s.bad |= Device;
             return;
         }
@@ -563,7 +564,7 @@ struct Source {
     UINT count;
 };
 Source inspect(Address renderer) {
-    return {engine::Read<IDXGISwapChain*>(renderer, engine::swapChain),
+    return {(IDXGISwapChain*)scene::Real(engine::Read<void*>(renderer, engine::swapChain)),
             engine::Read<Address>(image, sdk::glob::g_CurrentGameState),
             engine::Read<Address>(image, sdk::glob::g_CurrentInGameIdler),
             engine::Read<UINT>(renderer, engine::contextCount)};

@@ -1,0 +1,667 @@
+#include "perf_scene.hpp"
+#include "perf_fault.hpp"
+#include "perf_render.hpp"
+#include "perf_tweaks.hpp"
+#include "scene/recorder.hpp"
+#include "scene/player.hpp"
+#include "stellaris_sdk.hpp"
+
+#include <d3d11_4.h>
+#include <dxgi1_4.h>
+
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace perf::scene {
+std::atomic<bool> recording{false}, pause_idle{false};
+double Now() {
+    static const double period = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1. / (double)f.QuadPart; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * period;
+}
+namespace {
+using Address = uintptr_t;
+Address g_base = 0;
+template <typename T> T& At(Address p, ptrdiff_t offset = 0) { return *(T*)(p + offset); }
+
+constexpr int kTapes = 3;          // one is written, one waits, one is shown
+constexpr int kMovingHz = 30;      // frames a second asked of the main thread while the view is touched or moves
+constexpr int kMovingMs = 600;     // and for so long after
+constexpr int kReads = 4, kReadFrames = 60;   // so many calls that cannot wait, in so many frames in a row: not for us
+
+std::atomic<bool> g_on{false}, g_failed{false}, g_drain{false}, g_drained{false};
+std::atomic<int> g_hz{10};
+std::atomic<uint64_t> g_shown{0};   // pictures
+uint64_t g_frames = 0, g_direct = 0;   // the game's thread
+int g_entered = 0;
+constexpr ULONGLONG kSpareMemory = 1ull << 30;   // so much the system must still have to give when a frame begins
+
+bool Short() {   // asked before a frame needs memory: in the middle of one there is no way back to the engine
+    MEMORYSTATUSEX s{sizeof s};
+    return fault::On(fault::kShort) || GlobalMemoryStatusEx(&s) && s.ullAvailPageFile < kSpareMemory;
+}
+
+void Fail(const char* what, unsigned code = 0) {
+    if (g_failed.exchange(true)) return;
+    if (code) Log("scene_thread: %s (%08X); the engine draws until the option is switched off and on again", what, code);
+    else Log("scene_thread: %s; the engine draws until the option is switched off and on again", what);
+}
+
+// ---------------------------------------------------------------- the scene thread
+
+class Renderer final : public Host {
+public:
+    ID3D11DeviceContext1* real = nullptr;
+    ID3D11Device* device = nullptr;      // held by the context
+    IDXGISwapChain* chain = nullptr;     // the engine's, good while ours is in its place
+    IDXGISwapChain1* chain1 = nullptr;   // the same, held while pictures are shown
+    Recorder* recorder = nullptr;
+
+private:
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::thread thread;
+    std::mutex m;
+    std::condition_variable changed;
+    std::deque<Tape*> ready;
+    std::vector<std::unique_ptr<Tape>> all;
+    std::vector<Tape*> spare;
+    Tape* partial = nullptr;             // the main thread wants the context, once this has been played
+    bool lent = false, stop = false, parked = true;
+    std::unique_ptr<Shown> shown;
+    size_t at_ = 0;                      // the command being played
+    bool broken = false;                 // the frame shown could not be matched with the last: played for what it leaves, not shown
+
+    // ---- other plug-ins at IDXGISwapChain::Present
+    // They hook the function itself (the MCP bridge, overlays, recorders), take its caller for the game's main thread and
+    // work there: with the engine, or with the context. So the scene thread shows its pictures with Present1, and for every
+    // frame the game hands over the main thread calls Present once as a mere test (DXGI_PRESENT_TEST shows nothing). That
+    // is never done while a picture is being drawn: `picture` is held for each. The main thread does not wait for it, but
+    // tries again with every pass of the main loop, and only when the next frame is ready it has to.
+    std::mutex picture;
+    bool mine = false, owed = false;     // main thread: it holds `picture`; the call for the last frame is still to be made
+    void Test() { owed = false, chain->Present(0, DXGI_PRESENT_TEST), ++told_n; }
+    struct Loose {   // around the main thread's waits for the scene thread, which may come from within such a hook
+        Renderer& r;
+        const bool had;
+        explicit Loose(Renderer& r) : r(r), had(r.mine) { if (had) r.mine = false, r.picture.unlock(); }
+        ~Loose() { if (had) r.picture.lock(), r.mine = true; }
+    };
+
+public:
+    uint64_t told_n = 0, waited_n = 0;
+    double waited = 0;                   // seconds
+    void Owe() { owed = true; }
+    void Tell(bool must) {
+        if (!owed) return;
+        if (mine) return Test();         // a hook that draws frames of its own (a save being loaded)
+        if (!picture.try_lock()) {
+            if (!must) return;
+            const double from = Now();
+            picture.lock();
+            waited += Now() - from, ++waited_n;
+        }
+        mine = true;
+        Test();
+        mine = false;
+        picture.unlock();
+    }
+
+    // ---- main thread
+    Tape* Take() {
+        Loose loose(*this);
+        std::unique_lock<std::mutex> l(m);
+        if (spare.empty() && all.size() >= kTapes) changed.wait(l, [&] { return !spare.empty(); });
+        if (spare.empty()) all.push_back(std::make_unique<Tape>()), spare.push_back(all.back().get());
+        Tape* t = spare.back();
+        spare.pop_back();
+        return t;
+    }
+    std::vector<const char*> told;
+    void Note(const char* what) override {
+        ++g_direct;
+        if (std::find(told.begin(), told.end(), what) != told.end()) return;
+        told.push_back(what);
+        Log("scene_thread: made at once instead of recorded: %s", what);
+    }
+    void Cannot(const char* what) override { Fail(what); }
+    int depth = 0;
+    void Sync() override {
+        if (depth++) return;
+        Loose loose(*this);
+        std::unique_lock<std::mutex> l(m);
+        partial = recorder->tape;
+        SetEvent(wake);
+        changed.wait(l, [&] { return lent || parked; });
+    }
+    void SyncDone() override {
+        if (--depth) return;
+        std::lock_guard<std::mutex> l(m);
+        lent = false, partial = nullptr;
+        changed.notify_all();
+    }
+    void Gone() override;
+    void Submit(Tape* t) {
+        Loose loose(*this);
+        std::unique_lock<std::mutex> l(m);
+        changed.wait(l, [&] { return ready.empty() || parked; });
+        ready.push_back(t);
+        SetEvent(wake);
+    }
+    void Start() {
+        parked = false, stop = false, broken = false;
+        shown = std::make_unique<Shown>();
+        shown->moves.pool.Start(5);
+        thread = std::thread([this] { Run(); });
+        SetThreadPriority(thread.native_handle(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
+    void End() {   // everything handed over is played; then the context is the main thread's again, and the memory the system's
+        Loose loose(*this);
+        {
+            std::lock_guard<std::mutex> l(m);
+            stop = true;
+            SetEvent(wake);
+        }
+        thread.join();
+        shown->fleet.Drop(), shown->moves.pool.Stop();
+        shown.reset();
+        spare.clear(), all.clear();
+    }
+
+private:
+    // ---- scene thread
+    void Give(Tape* t) {
+        if (!t) return;
+        t->Clear();
+        std::lock_guard<std::mutex> l(m);
+        spare.push_back(t);
+        changed.notify_all();
+    }
+    double Beat() const {   // as often as the display shows a picture, wherever the window is now
+        DXGI_SWAP_CHAIN_DESC d{};
+        MONITORINFOEXW i{};
+        i.cbSize = sizeof i;
+        DEVMODEW mode{};
+        mode.dmSize = sizeof mode;
+        int hz = 60;
+        if (SUCCEEDED(chain->GetDesc(&d)) && GetMonitorInfoW(MonitorFromWindow(d.OutputWindow, MONITOR_DEFAULTTONEAREST), &i) && EnumDisplaySettingsW(i.szDevice, ENUM_CURRENT_SETTINGS, &mode))
+            hz = std::clamp((int)mode.dmDisplayFrequency, 60, 500);
+        return 1. / hz;
+    }
+    void Run() {
+        SetThreadDescription(GetCurrentThread(), L"stellaris_perf scene");
+        const HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        double period = Beat(), looked = Now(), next = looked;
+        bool fresh = false;   // a new frame is in place and not shown yet: before anything else can be taken it has to be played once
+        const auto until_next = [&](int handles) {
+            HANDLE both[2] = {wake, tick};
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG)std::max(1., (next - Now()) * 1e7);
+            SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE);
+            WaitForMultipleObjects(handles, both, FALSE, 200);
+        };
+        for (;;) {
+            if (Now() - looked > 2) period = Beat(), looked = Now();
+            if (fresh) {   // it waits for the beat, unless the main thread waits for it
+                bool hurry;
+                { std::lock_guard<std::mutex> l(m); hurry = partial || stop; }
+                const double now = Now();
+                if (!hurry && now < next - .0003) { until_next(2); continue; }
+                Show(true), fresh = false;
+                next += period;
+                if (next < now + period * .25) next = now + period;
+                continue;
+            }
+            Tape* t = nullptr;
+            {
+                std::unique_lock<std::mutex> l(m);
+                if (!ready.empty()) t = ready.front(), ready.pop_front(), changed.notify_all();
+                else if (partial && !lent) {
+                    Tape* p = partial;
+                    l.unlock();
+                    {
+                        std::lock_guard<std::mutex> g(picture);
+                        const Turn turn = shown->Next(*p, true, true);
+                        Guard(*p, turn.from, p->cmds.size(), turn.how);
+                    }
+                    l.lock();
+                    p->played = p->cmds.size();
+                    lent = true;
+                    changed.notify_all();
+                    changed.wait(l, [&] { return !lent; });
+                    continue;
+                } else if (stop) break;
+            }
+            if (t) {   // matched with what is shown in the time left before the next beat
+                Install(t, Now());
+                fresh = true;
+                continue;
+            }
+            const double now = Now();
+            if (shown->tape && now >= next) {
+                Show(false);
+                next += period;
+                if (next < now) next = now + period;
+                continue;
+            }
+            until_next(shown->tape ? 2 : 1);
+        }
+        CloseHandle(tick);
+        std::lock_guard<std::mutex> l(m);
+        parked = true;
+        changed.notify_all();
+    }
+
+    void Install(Tape* t, double now) {
+        Shown& s = *shown;
+        const double alpha = s.Alpha(now);
+        if (s.last_arrival) {
+            const double gap = std::clamp(now - s.last_arrival, 1. / 240, .4);
+            s.span = s.span * .6 + gap * .4;
+            if (gap > s.span) s.span = gap * .5 + s.span * .5;
+        }
+        s.moves.jump = 400 * (float)std::clamp(s.last_arrival ? now - s.last_arrival : 0, .15, 1.);
+        s.last_arrival = now;
+        if (!broken) broken = !Match(*t, (float)alpha);   // the frames still on their way after a failure have nothing to be matched with
+        if (broken) for (Cmd& c : t->cmds) {   // as the engine wrote it
+            if (c.op == kWrite) c.stage &= ~(kCameraIn | kBodiesIn);
+            else if (c.op >= kCraftHulls) c.op = kNothing;
+        }
+        Tape* old = s.tape;
+        s.tape = t, s.installed = now;
+        Give(old);   // the state the new frame begins with names objects the old one held: they are held by the new one, too
+    }
+
+    void MatchAll(Tape& t, float alpha) {
+        Shown& s = *shown;
+        if (fault::On(fault::kMatch)) RaiseException(0xE0000002, 0, 0, nullptr);
+        s.moves.Next(t, alpha);
+        s.fleet.Next(t.crafts, alpha, s.moves.jump, s.moves.pool);
+        s.path.Next(t.camera, alpha);
+        for (Cmd& c : t.cmds) if (c.op == kWrite) s.path.Mark(c);
+    }
+    bool Match(Tape& t, float alpha) {
+        __try {
+            MatchAll(t, alpha);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Fail("an exception while a frame was matched with the last", GetExceptionCode());
+            return false;
+        }
+    }
+
+    void Show(bool fresh) {
+        std::lock_guard<std::mutex> g(picture);
+        Shown& s = *shown;
+        Tape& t = *s.tape;
+        s.moves.alpha = (float)s.Alpha(Now());
+        s.path.At(s.moves.alpha);
+        const Turn turn = s.Next(t, fresh, false);
+        Guard(t, turn.from, t.cmds.size(), turn.how);   // from the start even where a part was played already: with one camera for all of it
+        t.played = t.cmds.size();
+        if (!t.present || broken) return;
+        const DXGI_PRESENT_PARAMETERS whole{};
+        HRESULT hr = chain1->Present1(t.vsync ? 1 : 0, 0, &whole);
+        if (fault::On(fault::kPresent)) hr = DXGI_ERROR_DEVICE_REMOVED;
+        if (FAILED(hr)) Fail("the picture cannot be shown", (unsigned)hr);
+        g_shown.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // ---- playing
+    void Guard(Tape& t, size_t from, size_t to, How how) {
+        shown->fleet.Begin();
+        for (at_ = from; at_ < to; ++at_) {   // what comes after it is played all the same: it may fill a texture the engine needs later
+            __try {
+                if (fault::On(fault::kPlay) && at_ == from) RaiseException(0xE0000001, 0, 0, nullptr);
+                Play(t, at_, to, how);
+                return;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                Fail("an exception while a frame was played", GetExceptionCode());
+            }
+        }
+    }
+public:
+    void Play(Tape& t, size_t from, size_t to, How how) { scene::Play(t, from, to, how, real, device, shown.get(), at_); }
+};
+Renderer& g_renderer = *new Renderer;   // never destroyed: its thread may still run when the process ends
+ID3D11Multithread* g_threads = nullptr;   // the device's own lock: on only while the scene thread draws
+BOOL g_threads_before = FALSE;
+Address g_slot_context = 0, g_slot_chain = 0;   // where the engine has its two pointers
+Address g_game = 0;              // whose pictures are shown: the engine makes a new CInGameIdler for every save it loads
+ULONGLONG g_moving_until = 0;
+float g_last_view[16];
+int g_reads = 0;
+bool g_exclusive = false;        // somebody made it exclusive full screen: until the main loop's next pass
+
+Address PlayersCamera() {
+    const Address idler = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
+    return idler ? idler + sdk::rt::CInGameIdler_camera : 0;
+}
+void ReadCamera(Camera& c) {
+    const Address p = PlayersCamera();
+    if (!p) return;
+    memcpy(c.view, (void*)p, 64), memcpy(c.proj, (void*)(p + sdk::rt::SceneCamera_projection), 64), memcpy(c.vp, (void*)(p + sdk::rt::Galaxy_vpOffset), 64);
+    memcpy(c.inv_view, (void*)(p + sdk::rt::SceneCamera_inverseView), 64), memcpy(c.position, (void*)(p + sdk::rt::FlightCamera_position), 12);
+    c.system = At<int>(p, sdk::rt::SceneCamera_system);
+    c.good = true;
+}
+
+// ---------------------------------------------------------------- what the engine presents with
+
+class Chain final : public IDXGISwapChain1 {
+public:
+    IDXGISwapChain1* real = nullptr;
+    Count count;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (id == __uuidof(IUnknown) || id == __uuidof(IDXGIObject) || id == __uuidof(IDXGIDeviceSubObject) || id == __uuidof(IDXGISwapChain) || id == __uuidof(IDXGISwapChain1)) return *out = this, AddRef(), S_OK;
+        return real->QueryInterface(id, out);
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return count.Add(); }
+    ULONG STDMETHODCALLTYPE Release() override;
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID g, UINT n, const void* p) override { return real->SetPrivateData(g, n, p); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID g, const IUnknown* p) override { return real->SetPrivateDataInterface(g, p); }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID g, UINT* n, void* p) override { return real->GetPrivateData(g, n, p); }
+    HRESULT STDMETHODCALLTYPE GetParent(REFIID id, void** p) override { return real->GetParent(id, p); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID id, void** p) override { return real->GetDevice(id, p); }
+    HRESULT STDMETHODCALLTYPE GetBuffer(UINT i, REFIID id, void** p) override { return real->GetBuffer(i, id, p); }
+    HRESULT STDMETHODCALLTYPE GetFullscreenState(BOOL* b, IDXGIOutput** o) override { return real->GetFullscreenState(b, o); }
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC* d) override { return real->GetDesc(d); }
+    HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput** o) override { return real->GetContainingOutput(o); }
+    HRESULT STDMETHODCALLTYPE GetFrameStatistics(DXGI_FRAME_STATISTICS* s) override { return real->GetFrameStatistics(s); }
+    HRESULT STDMETHODCALLTYPE GetLastPresentCount(UINT* n) override { return real->GetLastPresentCount(n); }
+    HRESULT STDMETHODCALLTYPE Present(UINT interval, UINT flags) override;
+    HRESULT STDMETHODCALLTYPE SetFullscreenState(BOOL b, IDXGIOutput* o) override;
+    HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) override;
+    HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC* d) override;
+    HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_SWAP_CHAIN_DESC1* d) override { return real->GetDesc1(d); }
+    HRESULT STDMETHODCALLTYPE GetFullscreenDesc(DXGI_SWAP_CHAIN_FULLSCREEN_DESC* d) override { return real->GetFullscreenDesc(d); }
+    HRESULT STDMETHODCALLTYPE GetHwnd(HWND* w) override { return real->GetHwnd(w); }
+    HRESULT STDMETHODCALLTYPE GetCoreWindow(REFIID id, void** p) override { return real->GetCoreWindow(id, p); }
+    HRESULT STDMETHODCALLTYPE Present1(UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p) override;
+    BOOL STDMETHODCALLTYPE IsTemporaryMonoSupported() override { return real->IsTemporaryMonoSupported(); }
+    HRESULT STDMETHODCALLTYPE GetRestrictToOutput(IDXGIOutput** o) override { return real->GetRestrictToOutput(o); }
+    HRESULT STDMETHODCALLTYPE SetBackgroundColor(const DXGI_RGBA* c) override { return real->SetBackgroundColor(c); }
+    HRESULT STDMETHODCALLTYPE GetBackgroundColor(DXGI_RGBA* c) override { return real->GetBackgroundColor(c); }
+    HRESULT STDMETHODCALLTYPE SetRotation(DXGI_MODE_ROTATION r) override { return real->SetRotation(r); }
+    HRESULT STDMETHODCALLTYPE GetRotation(DXGI_MODE_ROTATION* r) override { return real->GetRotation(r); }
+};
+Chain* g_chain = nullptr;        // as the recorder: made once, never destroyed
+Recorder* g_recorder = nullptr;
+
+void NewTape() {
+    Tape* t = g_renderer.Take();
+    t->serial = ++g_frames;
+    t->cmds.reserve(4096);
+    g_recorder->tape = t;
+    g_recorder->WriteState();   // names, and so holds, what is still bound from the frame before
+}
+// Writes the engine's own pointer back where ours still stands. The memory is the renderer's: when the engine gives that up
+// it lets go of our object first (Gone), so it is there; should it ever not be, that must not end the game.
+void Back(Address slot, void* ours, void* its) {
+    __try { if (At<void*>(slot) == ours) At<void*>(slot) = its; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+bool InPlace() {
+    __try { return At<void*>(g_slot_context) == (ID3D11DeviceContext*)g_recorder && At<void*>(g_slot_chain) == (IDXGISwapChain*)g_chain; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The engine never tells DXGI to leave Alt+Enter alone (IDXGIFactory::MakeWindowAssociation), so DXGI switches to exclusive full
+// screen by itself while the window's thread takes the key from its queue. A thread that presents in the meantime can bring
+// both to a stop: the engine has its display back before DXGI sees the key.
+void Off(const char* why);
+HHOOK g_keys = nullptr;
+LRESULT CALLBACK Keys(int code, WPARAM w, LPARAM l) {
+    if (code == HC_ACTION && recording) {
+        const MSG& m = *(const MSG*)l;
+        if (m.message == WM_SYSKEYDOWN && m.lParam & 1 << 29 && (m.wParam == VK_RETURN || fault::On(fault::kAltKey) && m.wParam == VK_F24) && GetCurrentThreadId() == g_recorder->owner) Off("Alt+Enter");
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+void Off(const char* why) {
+    if (!recording || g_recorder->mapped) return;   // in the middle of something: next time
+    Tape* t = g_recorder->tape;
+    Tape rest;   // the engine goes on where the recording ends; written first, while the frame still holds what it names
+    g_recorder->tape = &rest;
+    g_recorder->WriteState();
+    g_recorder->tape = nullptr;
+    recording = false;
+    Back(g_slot_context, (ID3D11DeviceContext*)g_recorder, (ID3D11DeviceContext*)g_renderer.real);
+    Back(g_slot_chain, (IDXGISwapChain*)g_chain, g_renderer.chain);
+    if (g_keys) UnhookWindowsHookEx(g_keys), g_keys = nullptr;
+    g_game = 0, render::Forget();
+    g_renderer.Submit(t);
+    g_renderer.End();
+    g_renderer.Play(rest, 0, rest.cmds.size(), kFirst);
+    g_threads->SetMultithreadProtected(g_threads_before);
+    g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
+    if (why) Log("scene_thread: the engine draws again (%s)", why);
+}
+bool Refuse(const char* what) {
+    static bool told = false;
+    if (!told) told = true, Log("scene_thread: unavailable, %s", what);
+    g_failed = true;
+    return false;
+}
+// Our two objects take the places of the engine's context and swap chain, for as long as a system is in view.
+bool Attach() {
+    const Address idler = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
+    const Address graphics = At<Address>(idler, sdk::rt::CGameIdler_graphics), renderer = graphics ? At<Address>(graphics, sdk::rt::CGraphics_renderer) : 0;
+    const Address context = renderer ? At<Address>(renderer, sdk::rt::Galaxy_contexts) : 0;
+    if (!context) return false;
+    auto* chain = At<IDXGISwapChain*>(renderer, sdk::rt::Galaxy_swapChain);
+    auto* d3d = At<ID3D11DeviceContext*>(context, sdk::rt::Galaxy_contextAt);
+    if (At<int>(renderer, sdk::rt::Galaxy_contextCount) != 1 || !chain || !d3d) return Refuse("the renderer has not one context and one swap chain");
+    if (d3d != g_renderer.real) {
+        ID3D11DeviceContext1* one = nullptr;
+        ID3D11Multithread* threads = nullptr;
+        if (FAILED(d3d->QueryInterface(IID_PPV_ARGS(&one)))) return Refuse("no Direct3D 11.1");
+        ID3D11Device* device = nullptr;
+        one->GetDevice(&device), device->Release();
+        if (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED || FAILED(d3d->QueryInterface(IID_PPV_ARGS(&threads)))) return one->Release(), Refuse("the device is for one thread only");
+        if (g_threads) g_threads->Release();
+        if (g_renderer.real) g_renderer.real->Release();
+        g_threads = threads, g_renderer.real = one, g_renderer.device = device;
+        if (!g_recorder) g_renderer.recorder = g_recorder = new Recorder(one, &g_renderer), g_chain = new Chain;
+        g_recorder->real = one;
+    }
+    g_renderer.chain = chain;
+    g_slot_context = context + sdk::rt::Galaxy_contextAt, g_slot_chain = renderer + sdk::rt::Galaxy_swapChain;
+    return true;
+}
+void On() {
+    if (!Attach()) return;
+    BOOL exclusive = FALSE;   // there the window's thread and the presenting one can wait for each other
+    if (SUCCEEDED(g_renderer.chain->GetFullscreenState(&exclusive, nullptr)) && exclusive) {
+        static bool told = false;
+        if (!told) told = true, Log("scene_thread: exclusive full screen, the engine draws");
+        return;
+    }
+    if (Short()) return Fail("the system is short of memory");
+    DXGI_SWAP_CHAIN_DESC desc{};
+    g_renderer.chain->GetDesc(&desc);
+    const DWORD window = GetWindowThreadProcessId(desc.OutputWindow, nullptr);
+    if (window != GetCurrentThreadId()) return void(Refuse("the window belongs to another thread"));
+    if (FAILED(g_renderer.chain->QueryInterface(IID_PPV_ARGS(&g_renderer.chain1)))) return void(Refuse("the swap chain has no Present1"));
+    g_chain->real = g_renderer.chain1;
+    g_keys = SetWindowsHookExW(WH_GETMESSAGE, &Keys, nullptr, window);
+    g_game = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
+    g_threads_before = g_threads->SetMultithreadProtected(TRUE);
+    g_recorder->ReadState();
+    g_recorder->owner = GetCurrentThreadId();
+    g_recorder->foreign = false;
+    g_recorder->added.clear();
+    g_reads = 0, g_exclusive = false;
+    recording = true;
+    NewTape();
+    g_renderer.Start();
+    At<void*>(g_slot_context) = (ID3D11DeviceContext*)g_recorder, At<void*>(g_slot_chain) = (IDXGISwapChain*)g_chain;
+    if (!g_entered++) Log("scene_thread: the inside of systems is drawn on its own thread");
+}
+
+// The engine lets go of its context or its swap chain: the thread ends first, and the engine's reference is given up as it would be.
+void Renderer::Gone() { Off("it closes its display"); }
+ULONG Chain::Release() {
+    if (!count.Last()) return (ULONG)(1 + count.more);
+    IDXGISwapChain* its = g_renderer.chain;
+    Off("it closes its display");
+    return its->Release();
+}
+HRESULT Chain::Present1(UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+    return !recording || GetCurrentThreadId() != g_recorder->owner ? real->Present1(interval, flags, p) : Present(interval, flags);
+}
+HRESULT Chain::Present(UINT interval, UINT flags) {
+    if (!recording || GetCurrentThreadId() != g_recorder->owner) return g_renderer.chain->Present(interval, flags);
+    g_renderer.Tell(true);   // for the frame before, if it could not be done yet
+    if (!recording) return S_OK;   // a hook ended it
+    Tape* t = g_recorder->tape;
+    ReadCamera(t->camera);
+    t->present = !(flags & DXGI_PRESENT_TEST), t->vsync = interval != 0;
+    float most = 0;
+    for (int i = 0; i < 16; ++i) most = std::max(most, std::abs(t->camera.view[i] - g_last_view[i]) / std::max(1.f, std::abs(t->camera.view[i])));
+    memcpy(g_last_view, t->camera.view, 64);
+    if (most > 1e-5f) g_moving_until = GetTickCount64() + kMovingMs;
+    g_reads = t->direct > kReads ? g_reads + 1 : 0;
+    if (g_reads > kReadFrames) Fail("something reads back from the graphics card all the time");
+    if (Short()) Fail("the system is short of memory");
+    BOOL exclusive = FALSE;
+    if (SUCCEEDED(real->GetFullscreenState(&exclusive, nullptr)) && exclusive) g_exclusive = true;
+    g_renderer.Submit(t);
+    NewTape();
+    g_renderer.Owe();
+    g_renderer.Tell(false);
+    return S_OK;
+}
+HRESULT Chain::SetFullscreenState(BOOL b, IDXGIOutput* o) { Off("full screen"); return g_renderer.chain->SetFullscreenState(b, o); }
+HRESULT Chain::ResizeBuffers(UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) { Off("size"); return g_renderer.chain->ResizeBuffers(n, w, h, f, flags); }
+HRESULT Chain::ResizeTarget(const DXGI_MODE_DESC* d) { Off("size"); return g_renderer.chain->ResizeTarget(d); }
+}  // namespace
+
+void Configure(uintptr_t base, bool on, bool idle, int hz) {
+    if (!on) g_failed = false;   // switched off and on again: another try
+    g_hz = hz, pause_idle = idle, g_base = base, g_on = on;
+}
+bool Wanted() { return g_on.load(std::memory_order_relaxed); }
+void* Real(void* p) {
+    if (!g_recorder) return p;
+    if (p == (void*)(ID3D11DeviceContext*)g_recorder) return (ID3D11DeviceContext*)g_renderer.real;
+    if (p == (void*)(IDXGISwapChain*)g_chain) return g_renderer.chain;
+    return p;
+}
+
+void OnAppUpdate() {
+    const bool on = g_on.load(std::memory_order_relaxed);
+    if (g_drain) { Off("unload"); g_drained = !recording; return; }
+    if (!on && !recording) return;
+    const Address camera = PlayersCamera();
+    const bool inside = camera && At<Address>(g_base, sdk::glob::g_CurrentGameState) && At<int>(camera, sdk::rt::SceneCamera_system) != -1;
+    if (recording) {
+#ifdef PERF_TEST_FAULTS
+        if (fault::On(fault::kForeign)) std::thread([] { g_recorder->SetPredication(nullptr, FALSE); }).join();
+#endif
+        if (g_recorder->foreign) Fail("another thread uses the engine's context");
+        const char* why = !on ? "option" : At<Address>(g_base, sdk::glob::g_CurrentInGameIdler) != g_game ? "another game" : g_exclusive ? "exclusive full screen" : !InPlace() ? "it has another display" : nullptr;
+        const bool leave = why || g_failed || !inside;
+        g_renderer.Tell(leave);
+        if (leave) Off(why);
+    } else if (inside && !g_failed) On();
+}
+void Drain() {
+    if (!g_base) return;
+    g_drain = true;
+    for (int i = 0; i < 300 && !g_drained; ++i) Sleep(10);
+}
+bool PlayerCamera(void* camera) {
+    const Address p = PlayersCamera(), c = (Address)camera;
+    const auto same = [&](ptrdiff_t at, size_t n) { return !memcmp((void*)(c + at), (void*)(p + at), n); };
+    return p && (c == p || same(sdk::rt::FlightCamera_position, 12) && same(sdk::rt::Galaxy_vpOffset, 64));
+}
+uint64_t Frame() { return recording && g_recorder->tape ? g_recorder->tape->serial : 0; }
+static Cmd* LastWrite(void* data) {   // the command of the Map that gave `data`
+    if (!recording || !g_recorder->tape || g_recorder->tape->cmds.empty() || GetCurrentThreadId() != g_recorder->owner) return nullptr;
+    Cmd& c = g_recorder->tape->cmds.back();
+    return c.op == kWrite && c.q == data ? &c : nullptr;
+}
+void Used(void* data, size_t bytes) {
+    Cmd* c = LastWrite(data);
+    if (!c || bytes >= c->a || g_recorder->added.count((ID3D11Resource*)c->p)) return;
+    const uint32_t n = (uint32_t)std::max<size_t>(bytes, 16);
+    g_recorder->tape->memory.Shrink(data, c->a, n), c->a = n;
+}
+void Strip(void* data, uint64_t key, int start, int n) {
+    Cmd* c = LastWrite(data);
+    if (!c) return;
+    Tape& t = *g_recorder->tape;
+    if (!(c->stage & kBodiesIn)) c->stage |= kBodiesIn, c->e = (uint32_t)t.bodies.size(), t.bodies.push_back({data, (int)t.pieces.size(), 0, nullptr, kStrips});
+    t.pieces.push_back({key, start, n}), ++t.bodies.back().stride;
+}
+uint64_t* Keys(void* data, int n, int stride, Kind kind) {
+    Used(data, (size_t)n * stride);
+    Cmd* c = LastWrite(data);
+    if (!c) return nullptr;
+    Tape& t = *g_recorder->tape;
+    c->stage |= kBodiesIn, c->e = (uint32_t)t.bodies.size();
+    auto* keys = (uint64_t*)t.memory.Get((size_t)n * 8);
+    t.bodies.push_back({data, n, stride, keys, kind});
+    return keys;
+}
+}  // namespace perf::scene
+namespace perf::fleet {
+using namespace scene;
+static Tape* Now() { return recording && g_recorder->tape ? g_recorder->tape : nullptr; }
+void Carry(Frame* f) {
+    Tape* t = Now();
+    if (!t || t->crafts == f) return;
+    f->refs.fetch_add(1);
+    if (t->crafts) t->crafts->refs.fetch_sub(1);
+    t->crafts = f;
+}
+void See(const Look& look) { if (Tape* t = Now()) t->looks[look.view & 7] = look; }
+void Hulls(int view, int cls, int level, int stages, uint32_t indices, bool instanced) {
+    Tape* t = Now();
+    if (!t) return;
+    g_recorder->Put(kCraftHulls).a = (uint32_t)t->craft_draws.size();
+    t->craft_draws.push_back({view & 7, cls, level, stages, indices, instanced});
+}
+void Records(void* buffer, int view, const std::vector<int>& first, int room) {
+    Tape* t = Now();
+    if (!t) return;
+    Cmd& c = g_recorder->Put(kCraftRecords);
+    c.a = (uint32_t)t->flame_sets.size(), c.p = g_recorder->Keep((ID3D11Buffer*)buffer);
+    t->flame_sets.push_back({view & 7, first, room});
+}
+void FlameDraw(int view, int set, uint32_t indices) {
+    Tape* t = Now();
+    if (!t) return;
+    Cmd& c = g_recorder->Put(kCraftFlames);
+    c.a = indices, c.b = (uint32_t)view, c.c = (uint32_t)set;
+}
+void Trails() { if (Now()) g_recorder->Put(kCraftTrails); }
+}  // namespace perf::fleet
+namespace perf::scene {
+int EffectiveRate(int native) noexcept {
+    if (!recording.load(std::memory_order_relaxed)) return native;
+    const int hz = g_hz.load(std::memory_order_relaxed);
+    const ULONGLONG t = GetTickCount64();
+    static ULONGLONG asked = 0;
+    if (t != asked) {
+        asked = t;
+        DWORD pid = 0;
+        LASTINPUTINFO last{sizeof last};
+        const HWND w = GetForegroundWindow();
+        if (w && GetWindowThreadProcessId(w, &pid) && pid == GetCurrentProcessId() && GetLastInputInfo(&last) && (DWORD)t - last.dwTime < kMovingMs)
+            g_moving_until = std::max(g_moving_until, t + kMovingMs - ((DWORD)t - last.dwTime));
+    }
+    return t < g_moving_until ? std::max(hz, kMovingHz) : hz;
+}
+std::string Stats() {
+    char b[256];
+    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
+             (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000);
+    return b;
+}
+}  // namespace perf::scene

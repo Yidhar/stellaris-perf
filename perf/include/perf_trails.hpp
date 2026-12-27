@@ -18,6 +18,7 @@ void Apply(int mode);
 void Drain();     // before the hooks go: the crafts' own buffers are written again
 void Shutdown();  // after they are gone
 void Release();   // the game's thread: the map goes
+bool Batched();   // mode 1 and possible
 void Touched();   // the game's thread: crafts' vertices were written by somebody else (perf_flock)
 std::string Stats(double ms_per_cycle);
 }  // namespace perf::trails

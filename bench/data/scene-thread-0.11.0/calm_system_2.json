@@ -1,0 +1,44 @@
+[
+{
+"scene_thread": 0,
+"days": 19,
+"ms_per_day": 275.4,
+"shown_fps": 45.1,
+"longest_ms": 48.8
+},
+{
+"scene_thread": 1,
+"days": 23,
+"ms_per_day": 226.5,
+"shown_fps": 59.9,
+"longest_ms": 18.8
+},
+{
+"scene_thread": 1,
+"days": 22,
+"ms_per_day": 233.6,
+"shown_fps": 59.9,
+"longest_ms": 19.4
+},
+{
+"scene_thread": 0,
+"days": 19,
+"ms_per_day": 270.6,
+"shown_fps": 44.9,
+"longest_ms": 110.7
+},
+{
+"scene_thread": 0,
+"days": 17,
+"ms_per_day": 300.7,
+"shown_fps": 42.6,
+"longest_ms": 93.4
+},
+{
+"scene_thread": 1,
+"days": 23,
+"ms_per_day": 235.5,
+"shown_fps": 60.0,
+"longest_ms": 19.9
+}
+]

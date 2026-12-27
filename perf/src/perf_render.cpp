@@ -1,5 +1,7 @@
 #include "perf_render.hpp"
 #include "perf_galaxy.hpp"
+#include "perf_scene.hpp"
+#include "perf_view.hpp"
 #include "perf_frame_walks.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
@@ -67,12 +69,35 @@ double AdjustMargin(const void* idler, double margin, int rate) {
     return native == target ? margin : margin + (Period(native) - Period(target));
 }
 
+// While the inside of a system is drawn on its own thread (perf_scene.hpp) one pass of the main loop asks the refresh timer
+// once, before anything of the picture is brought up to date (Spare), and keeps to that answer.
+uintptr_t g_outer_return = 0;          // of the check that lets a picture through
+bool g_inside_frame = false;           // the game's thread
+int g_due = -1;                        // -1: not asked yet in this pass
+const void* g_due_idler = nullptr;     // good only while g_due_game is the current game: with the next one it is gone
+const void* g_due_game = nullptr;
+double g_due_margin = 0;
+uint64_t g_due_at = 0;
+const void* Game() { return Read<const void*>((const void*)g_base, sdk::glob::g_CurrentInGameIdler); }   // null while there is none
+bool Ask(const void* idler, double margin) {
+    const int rate = scene::EffectiveRate(galaxy::EffectiveRate(g_rate.load(std::memory_order_relaxed)));
+    return g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
+}
 bool NeededDetour(const void* idler, double margin) {
     const bool diagnose = frame_wait::enabled.load(std::memory_order_relaxed);
     const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
     if (diagnose) frame_wait::Poll((const void*)ret), RenderNeedCounts::Add(0);
-    const int rate = galaxy::EffectiveRate(g_rate.load(std::memory_order_relaxed));
-    const bool answer = g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
+    if (scene::Recording() && ret == g_outer_return) {
+        // RenderDetour let this frame through and everything in it is up to date by now: asked again a little more or less
+        // than the same time later, the timer could throw all of that away.
+        if (g_inside_frame) return true;
+        const void* game = Game();
+        const int due = game == g_due_game ? g_due : -1;
+        g_due_idler = idler, g_due_game = game, g_due_margin = margin;
+        g_due = -1;
+        if (due >= 0) return due != 0;
+    }
+    const bool answer = Ask(idler, margin);
     if (diagnose) {
         RenderNeedCounts::Add(1, answer ? 1 : 0);
         const uintptr_t rva = ret - g_base;
@@ -123,6 +148,7 @@ bool InstallRate(uintptr_t base) {
     auto* target = reinterpret_cast<uint8_t*>(base + sdk::fn::CInGameIdler_IsRenderNeeded);
     const auto* outer = reinterpret_cast<const uint8_t*>(base + sdk::site::CInGameIdler_RenderInternal_CheckRefresh);
     const auto* nested = reinterpret_cast<const uint8_t*>(base + sdk::site::CGameState_IsRenderFrameNeeded_CheckRefresh);
+    g_outer_return = base + sdk::site::CInGameIdler_RenderInternal_CheckRefresh + 5;
     bool matches = false;
     __try {
         matches = CallsPredicate(outer, target) && CallsPredicate(nested, target) && MatchesPredicate(target);
@@ -153,6 +179,11 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
         fps = source;
         between = ui::Running();
     }
+    if (scene::Recording()) {   // the scene thread shows the pictures between: none beyond what it asks for, whoever wants one
+        const int source = scene::EffectiveRate(0);
+        if (fps <= 0 || source < fps) fps = source;
+        between = true;
+    }
     if (fps > 0 && (g_in_tick.load(std::memory_order_relaxed) > 0 || between)) {
         // the engine's own timer stays "due" while frames are dropped, so this is asked at every check: rdtsc, not QPC
         const uint64_t now = __rdtsc();
@@ -166,7 +197,9 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
     const bool ph = phase::Enter(phase::kRenderTick);  // becomes render_between when no tick is running
     const uint64_t sample = frame_wait::enabled.load(std::memory_order_relaxed) ? frame_wait::OpenFrame(_ReturnAddress()) : 0;
     const auto start = walks::Begin();
+    g_inside_frame = true;
     g_orig(a, b, c, d);
+    g_inside_frame = false;
     if (start) walks::End(start);
     if (sample) frame_wait::CloseFrame(sample);
     phase::Exit(ph);
@@ -203,6 +236,25 @@ bool Install(uintptr_t base) {
     return true;
 }
 
+// Only while the game is paused. Running, every pass may see a turret's shot (its count is compared with the last one seen), be a
+// trail's next point, or play the animation that the next shot replaces: left out, some of those would be gone.
+bool Spare() {
+    if (!scene::Recording() || !scene::PauseIdle() || !view::Waits() || g_inside_frame) return false;
+    const void* idler = Game();
+    if (idler != g_due_game) Forget();   // a save was loaded
+    if (!idler || !g_due_idler || !(Read<uint32_t>(idler, sdk::rt::CInGameIdler_paused) & 0xFF)) return false;
+    const uint64_t now = __rdtsc();
+    if (g_due < 0 || (double)(now - g_due_at) > g_tsc_per_sec * .1) g_due = Ask(g_due_idler, g_due_margin), g_due_at = now;
+    return !g_due;
+}
+void Forget() { g_due_idler = g_due_game = nullptr, g_due = -1; }
+bool g_ships_moved = false;   // the game's thread
+void ShipsMoved() { g_ships_moved = true; }
+bool SpareEntities() {
+    if (!g_ships_moved && Spare()) return true;
+    g_ships_moved = false;
+    return false;
+}
 bool RateInstalled() { return g_rate_installed; }
 void SetRate(int rate) { g_rate.store(g_rate_installed && rate >= -1 ? rate : 0, std::memory_order_relaxed); }
 void SetFps(int fps) { g_fps.store(fps < 0 ? 0 : fps); }

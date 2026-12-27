@@ -16,6 +16,7 @@
 #include "perf_micro.hpp"
 #include "perf_fault.hpp"
 #include "perf_galaxy.hpp"
+#include "perf_scene.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_startup.hpp"
 
@@ -182,6 +183,10 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.galaxy_keyframe_hz = GetPrivateProfileIntW(L"perf", L"galaxy_keyframe_hz", 10, p);
     if (s.galaxy_keyframe_hz != 20 && s.galaxy_keyframe_hz != 30 && s.galaxy_keyframe_hz != 60) s.galaxy_keyframe_hz = 10;
     s.galaxy_profile = GetPrivateProfileIntW(L"perf", L"galaxy_profile", 0, p) == 1;
+    s.scene_thread = GetPrivateProfileIntW(L"perf", L"scene_thread", 1, p) == 1;
+    s.scene_pause_idle = GetPrivateProfileIntW(L"perf", L"scene_pause_idle", 1, p) == 1;
+    s.scene_keyframe_hz = GetPrivateProfileIntW(L"perf", L"scene_keyframe_hz", 10, p);
+    if (s.scene_keyframe_hz != 20 && s.scene_keyframe_hz != 30 && s.scene_keyframe_hz != 60) s.scene_keyframe_hz = 10;
     s.system_exit_batch = GetPrivateProfileIntW(L"perf", L"system_exit_batch", 1, p);
     s.craft_trail_batch = GetPrivateProfileIntW(L"perf", L"craft_trail_batch", 1, p);
     s.craft_lookup = GetPrivateProfileIntW(L"perf", L"craft_lookup", 1, p);
@@ -229,6 +234,7 @@ perf::Settings ReadIni(const std::wstring& path) {
 }
 
 [[noreturn]] void Unload() {
+    perf::scene::Drain();
     perf::galaxy::Drain();
     perf::Uninstall();
     perf::Log("stellaris_perf.dll unloading");

@@ -3,6 +3,8 @@
 #include "perf_fault.hpp"
 #include "perf_instanced_shader.hpp"
 #include "perf_pool.hpp"
+#include "perf_scene.hpp"
+#include "perf_fleet.hpp"
 #include "perf_shader_cache.hpp"
 #include "perf_turrets.hpp"
 #include "perf_tweaks.hpp"
@@ -150,7 +152,14 @@ int g_first = 0, g_count = 0, g_stages = 0;   // the draws put together so far
 int g_item = -1, g_item_stages = 0;    // what the engine bound last
 int g_bound = -1, g_bound_stages = 0;
 Address g_bound_context = 0;
-struct Run { int first, count; };
+struct Run { int first, count; uint32_t tag = 0; };   // tag: stands for all crafts of a class (perf_fleet.hpp)
+int g_pass_index = 0;
+uint32_t TagOf(Address item) {   // the engine leaves those four bytes as they come: only with an object of no size it is ours
+    const uint32_t t = At<uint32_t>(item, sdk::rt::MeshItem_spare);
+    if (!scene::Recording() || !fleet::Tagged(t)) return 0;
+    const Count* w = &At<Count>(item, sdk::rt::MeshItem_world);
+    return w[0] | w[1] | w[2] | w[3] | w[4] | w[5] ? 0 : t;
+}
 std::vector<Run> g_runs;
 std::vector<unsigned char> g_leads, g_joins;
 // Objects that stand for many turrets (perf_turrets.hpp) take several places in the buffer.
@@ -194,6 +203,7 @@ Address PartOf(Address item) {
 // May b be drawn with the states the engine sets for a? Everything the pass reads of an item except the constants is equal
 // (the generator of the SDK checks that the pass reads nothing else).
 bool Alike(Address a, Address b) {
+    if (TagOf(a) || TagOf(b)) return false;
     const Address pa = PartOf(a), pb = PartOf(b);
     if (!pa || !pb) return false;
     const Address x = At<Address>(a, sdk::rt::MeshItem_mesh), y = At<Address>(b, sdk::rt::MeshItem_mesh);
@@ -202,6 +212,89 @@ bool Alike(Address a, Address b) {
            same((unsigned char)0, sdk::rt::MeshObject_alpha) && same(0, sdk::rt::MeshObject_textureSlot) &&
            !memcmp((void*)(x + sdk::rt::MeshObject_textures), (void*)(y + sdk::rt::MeshObject_textures), sdk::rt::MeshObject_textureCount * sizeof(void*)) &&
            (pa == pb || !memcmp((void*)pa, (void*)pb, sdk::rt::MeshPart_size));
+}
+
+// ---- all alike objects of a list together, while the scene thread draws
+// In a list without alpha the order says nothing: the alike ones are put behind each other, wherever they stood, and one
+// draw does for all of them. An object of several parts may join, too: every part is drawn for all, then the next.
+bool g_grouped = false;                // this list is in our order
+std::vector<unsigned char> g_ordered;  // its items
+std::vector<Count> g_item_keys;
+std::vector<int> g_item_group, g_group_at;
+struct GroupSlot { Count key; int stamp, group; };
+std::vector<GroupSlot> g_group_table(1 << 14);
+int g_group_stamp = 0;
+
+Count KeyOf(Address item) {   // of everything the pass reads of an item except the constants; 0: it joins nobody
+    const Address mesh = At<Address>(item, sdk::rt::MeshItem_mesh), asset = At<Address>(mesh, sdk::rt::MeshObject_asset);
+    const int level = At<int>(item, sdk::rt::MeshItem_level);
+    if (level < 0 || level >= At<int>(mesh, sdk::rt::MeshObject_levelCount) || !At<Address>(mesh, sdk::rt::MeshObject_constants) || At<Address>(mesh, sdk::rt::MeshObject_bones)) return 0;
+    const Address levels = At<Address>(asset, sdk::rt::MeshAsset_levels);
+    if (!levels) return 0;
+    const int parts = At<int>(levels, level * sdk::rt::MeshLevel_size + sdk::rt::MeshLevel_count);
+    if (parts < 1 || parts > 64) return 0;
+    Count h = 1469598103934665603ull;
+    const auto mix = [&](Count v) { h = (h ^ v) * 1099511628211ull, h ^= h >> 29; };
+    mix(asset), mix((Count)level | (Count)At<unsigned char>(mesh, sdk::rt::MeshObject_alpha) << 32), mix((Count)At<int>(mesh, sdk::rt::MeshObject_textureSlot));
+    for (int i = 0; i < sdk::rt::MeshObject_textureCount; ++i) mix(At<Address>(mesh, sdk::rt::MeshObject_textures + i * 8));
+    const Address p = At<Address>(At<Address>(mesh, sdk::rt::MeshObject_levels), level * sdk::rt::MeshLevel_size + sdk::rt::MeshLevel_parts);
+    static_assert(sdk::rt::MeshPart_size % 4 == 0);
+    for (ptrdiff_t i = 0; i < parts * sdk::rt::MeshPart_size; i += 4) mix(At<uint32_t>(p, i));
+    return h | 1;
+}
+bool AlikeWhole(Address a, Address b) {   // Alike, of several parts
+    const Address x = At<Address>(a, sdk::rt::MeshItem_mesh), y = At<Address>(b, sdk::rt::MeshItem_mesh);
+    const auto same = [&](auto type, ptrdiff_t offset) { return At<decltype(type)>(x, offset) == At<decltype(type)>(y, offset); };
+    const int level = At<int>(a, sdk::rt::MeshItem_level);
+    if (level != At<int>(b, sdk::rt::MeshItem_level) || !same(Address{}, sdk::rt::MeshObject_asset) || !same((unsigned char)0, sdk::rt::MeshObject_alpha) || !same(0, sdk::rt::MeshObject_textureSlot) ||
+        memcmp((void*)(x + sdk::rt::MeshObject_textures), (void*)(y + sdk::rt::MeshObject_textures), sdk::rt::MeshObject_textureCount * sizeof(void*))) return false;
+    const auto parts = [&](Address m) { return At<Address>(At<Address>(m, sdk::rt::MeshObject_levels), level * sdk::rt::MeshLevel_size + sdk::rt::MeshLevel_parts); };
+    const int n = At<int>(At<Address>(At<Address>(x, sdk::rt::MeshObject_asset), sdk::rt::MeshAsset_levels), level * sdk::rt::MeshLevel_size + sdk::rt::MeshLevel_count);
+    return parts(x) == parts(y) || !memcmp((void*)parts(x), (void*)parts(y), (size_t)n * sdk::rt::MeshPart_size);
+}
+// The items in our order, in memory of ours; 0: as they are.
+Address Order(Address items, int n) {
+    g_item_keys.resize(n + 1), g_item_group.resize(n), g_group_at.clear();
+    if (!Threads().For(n, 512, [&](int from, int to, int) {
+            for (int i = from; i < to; ++i) {
+                if (i + 8 < to) {
+                    const char* q = (const char*)At<Address>(items + (Address)(i + 8) * kItem, sdk::rt::MeshItem_mesh);
+                    for (int k = 0x40; k <= 0x100; k += 0x40) _mm_prefetch(q + k, _MM_HINT_T0);
+                }
+                if (i + 4 < to) _mm_prefetch((const char*)At<Address>(At<Address>(items + (Address)(i + 4) * kItem, sdk::rt::MeshItem_mesh), sdk::rt::MeshObject_levels), _MM_HINT_T0);
+                g_item_keys[i] = TagOf(items + (Address)i * kItem) ? 0 : KeyOf(items + (Address)i * kItem);
+            }
+        })) return 0;
+    ++g_group_stamp;
+    int groups = 0, last = -1;
+    Count before = 0;
+    for (int i = 0; i < n; ++i) {
+        const Count key = g_item_keys[i];
+        if (key && key == before) { g_item_group[i] = last, ++g_group_at[last]; continue; }
+        int g = -1;
+        if (key) {
+            const size_t mask = g_group_table.size() - 1;
+            size_t at = (key ^ key >> 31) & mask;
+            while (g_group_table[at].stamp == g_group_stamp && g_group_table[at].key != key) at = (at + 1) & mask;
+            GroupSlot& s = g_group_table[at];
+            if (s.stamp != g_group_stamp) {
+                if (groups > (int)mask / 2) return 0;
+                s = {key, g_group_stamp, groups};
+            } else g = s.group;
+        }
+        if (g < 0) g = groups++, g_group_at.push_back(0);
+        g_item_group[i] = last = g, ++g_group_at[g], before = key;
+    }
+    if (groups == n) return 0;
+    int at = 0;
+    for (int& g : g_group_at) { const int m = g; g = at; at += m; }
+    for (int i = 0; i < n; ++i) g_item_group[i] = g_group_at[g_item_group[i]]++;   // now: where it goes
+    g_ordered.resize((size_t)n * kItem + 32);
+    const Address to = ((Address)g_ordered.data() + 15) & ~(Address)15;
+    if (!Threads().For(n, 1024, [&](int from, int end, int) {
+            for (int i = from; i < end; ++i) memcpy((void*)(to + (Address)g_item_group[i] * kItem), (void*)(items + (Address)i * kItem), kItem);
+        })) return 0;
+    return to;
 }
 
 // ---- drawing
@@ -262,6 +355,15 @@ void VertexHook(Address c, int n, Address a, int b, Address d, Address e) { Flus
 void DrawHook(Address c, int, int, int) {
     const Run r = g_runs[g_item];
     g_bound_context = c;
+    if (r.tag) {
+        Flush(c);
+        const bool ready = g_item_stages == 3 && g_variant && g_variant->state.load(std::memory_order_acquire) == kReady;
+        if (!ready) EngineShaders();
+        else if (!g_ours) g_context->VSSetShader(g_variant->vs, nullptr, 0), g_context->PSSetShader(g_variant->ps, nullptr, 0), g_ours = true;
+        fleet::Hulls(g_pass_index, (int)(r.tag >> 8 & 0xffff), (int)(r.tag & 0xff), g_item_stages, (uint32_t)At<int>(c, sdk::rt::Galaxy_indexCount), ready);
+        g_bound = -1;   // the scene thread binds others there
+        return;
+    }
     if (g_count && r.first == g_first + g_count && g_item_stages == g_stages && g_count + r.count <= kInstances) {
         g_count += r.count;
         return;
@@ -407,6 +509,10 @@ void Failed(const char* what) {
 bool Device(Address self) {
     const auto of = (Address (*)(Address))(At<Address>(g_base, sdk::glob::View_ContextSlot));
     auto* c = (ID3D11DeviceContext*)((Address (*)(Address))(g_base + sdk::fn::Mesh_Context))(of(At<Address>(self, sdk::rt::ViewRenderer_context)));
+    if (c && c != g_context && g_context1 && scene::Real(c) == scene::Real(g_context)) {   // the same one, now recorded or no longer
+        g_context1->Release(), g_context1 = nullptr, g_context = c;
+        c->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&g_context1);
+    }
     if (c != g_context) {
         if (g_large) g_large->Release();
         if (g_context1) g_context1->Release();
@@ -459,7 +565,7 @@ void FillGroups(Address items, int from, int to, char* out) {   // from and to: 
     alignas(16) unsigned char o[kElement];
     for (int i = (int)(std::upper_bound(g_starts.begin(), g_starts.end(), from) - g_starts.begin()) - 1; from < to; from = g_starts[++i]) {
         const Address item = items + (Address)i * kItem;
-        if (from == g_starts[i]) g_joins[i] = i && Alike(item - kItem, item);
+        if (from == g_starts[i]) g_joins[i] = i && (g_grouped ? !TagOf(item - kItem) && !TagOf(item) && KeyOf(item - kItem) && KeyOf(item) && AlikeWhole(item - kItem, item) : Alike(item - kItem, item));
         Constants(item, o);
         char* d = out + (size_t)from * kElement;
         if (g_groups[i].count) {
@@ -492,6 +598,8 @@ void EnginePass(Address self, Address camera, int pass, char a, char alpha, Addr
 
 void Fill(Address items, int from, int to, int n, char* out) {
     alignas(16) unsigned char o[kElement];
+    const auto key_of = [](Address item) { return TagOf(item) ? 0 : KeyOf(item); };
+    Count before = g_grouped && from ? key_of(items + (Address)(from - 1) * kItem) : 0;
     for (int i = from; i < to; ++i) {
         if (i + 8 < n) {
             const char* q = (const char*)At<Address>(items + (Address)(i + 8) * kItem, sdk::rt::MeshItem_mesh);
@@ -507,7 +615,13 @@ void Fill(Address items, int from, int to, int n, char* out) {
         const __m128i* s = (const __m128i*)o;
         __m128i* d = (__m128i*)(out + (size_t)i * kElement);
         for (int k = 0; k < kElement / 16; ++k) _mm_stream_si128(d + k, s[k]);   // write-combined memory
-        g_joins[i] = i && Alike(items + (Address)(i - 1) * kItem, items + (Address)i * kItem);
+        const Address item = items + (Address)i * kItem;
+        if (!g_grouped) g_joins[i] = i && Alike(item - kItem, item);
+        else {
+            const Count key = key_of(item);
+            g_joins[i] = key && key == before && AlikeWhole(item - kItem, item);
+            before = key;
+        }
     }
     _mm_sfence();
 }
@@ -519,6 +633,15 @@ bool Pass(Address self, Address camera, int pass, char a, char alpha, Address li
     const Count t = __rdtsc();
     const Address items = At<Address>(list, sdk::rt::CPdxArray_data);
     g_joins.resize(n);
+    if (uint64_t* keys = scene::Keys(m.pData, places, kElement)) {
+        for (int i = 0; i < n; ++i) {
+            if (g_groups_here && g_groups[i].count) turrets::Names(g_groups[i], 0, g_starts[i + 1] - g_starts[i], keys + g_starts[i]);
+            else {   // with what it is: something else may have come to lie at the same address
+                const Address item = items + (Address)i * kItem, mesh = At<Address>(item, sdk::rt::MeshItem_mesh);
+                keys[g_groups_here ? g_starts[i] : i] = TagOf(item) ? 0 : (mesh ^ At<Address>(mesh, sdk::rt::MeshObject_asset) * 0x9E3779B97F4A7C15ull) & ~(1ull << 63);
+            }
+        }
+    }
     const bool filled = Threads().For(places, 256, [&](int from, int to, int) {
         if (fault::On(fault::kChunk) && !from) RaiseException(0xE0000001, 0, 0, nullptr);
         g_groups_here ? FillGroups(items, from, to, (char*)m.pData) : Fill(items, from, to, n, (char*)m.pData);
@@ -534,7 +657,7 @@ bool Pass(Address self, Address camera, int pass, char a, char alpha, Address li
     for (int i = 0; i < n; ++i) {
         const int first = g_groups_here ? g_starts[i] : i, count = g_groups_here ? g_starts[i + 1] - first : 1;
         if (g_joins[i]) { g_runs.back().count += count; continue; }
-        g_runs.push_back({first, count});
+        g_runs.push_back({first, count, TagOf(items + (Address)i * kItem)});
         const size_t z = g_leads.size();
         g_leads.resize(z + kItem);
         memcpy(g_leads.data() + z, (void*)(items + (Address)i * kItem), kItem);
@@ -558,11 +681,20 @@ void PassHook(Address self, Address camera, int pass, char a, char alpha) {
     const Address list = g_base + (alpha ? sdk::glob::Mesh_AlphaLists : sdk::glob::Mesh_Lists) + (Address)pass * sdk::rt::MeshList_size;
     const int n = At<int>(list, sdk::rt::CPdxArray_count);
     if (g_taken) return g_pass(self, camera, pass, a, alpha);
+    struct Back {   // the engine's own list again, whatever happens
+        Address list, items = 0;
+        ~Back() { if (items) At<Address>(list, sdk::rt::CPdxArray_data) = items; g_grouped = false; }
+    } back{list};
+    if (!alpha && mode == 1 && n >= 16 && scene::Recording() && !Resting()) {
+        const Address items = At<Address>(list, sdk::rt::CPdxArray_data);
+        if (const Address mine = Order(items, n)) back.items = items, At<Address>(list, sdk::rt::CPdxArray_data) = mine, g_grouped = true;
+    }
     const int places = n > 0 ? Places(At<Address>(list, sdk::rt::CPdxArray_data), n) : 0;
     if (n <= 0) g_groups_here = false;
     const auto engine = [&] { EnginePass(self, camera, pass, a, alpha, list); };
-    if (!mode || places < kLeast || Resting()) return engine();
+    if (!mode || places < (scene::Recording() ? 1 : kLeast) || Resting()) return engine();
     g_inside.store(true, std::memory_order_release);
+    g_pass_index = pass;
     const Count t = __rdtsc();
     g_object_buffer = At<Address>(g_base, sdk::glob::Mesh_ObjectBuffer);
     static unsigned turn = 0;
@@ -632,6 +764,29 @@ void InstallEarly(uintptr_t base) {
     Log("mesh_instances: %s", g_ready ? "engine code verified, the texts of the shaders are kept" : "unavailable (a hook failed)");
 }
 
+}  // namespace perf::instances
+namespace perf::fleet {
+using namespace instances;
+bool Usable() { return g_ready && g_mode.load(std::memory_order_relaxed) == 1 && g_offsets && !g_failures; }
+uint64_t LookOf(uintptr_t mesh, unsigned char* e) {
+    alignas(16) unsigned char item[kItem] = {};
+    At<Address>((Address)item, sdk::rt::MeshItem_mesh) = mesh;
+    Constants((Address)item, e);
+    memset(e, 0, 64), memset(e + 68, 0, 4), memset(e + 76, 0, 4), memset(e + 88, 0, 4);   // place, age; the engine leaves the second and fourth value as they come
+    Count h = 1469598103934665603ull;
+    const int levels = At<int>(mesh, sdk::rt::MeshObject_levelCount);
+    if (levels < 1 || levels > kLevels) return 0;
+    for (int l = 0; l < levels; ++l) {
+        At<int>((Address)item, sdk::rt::MeshItem_level) = l;
+        const Count k = KeyOf((Address)item);
+        if (!k) return 0;
+        h = (h ^ k) * 1099511628211ull, h ^= h >> 29;
+    }
+    for (int i = 64; i < kElement; i += 8) h = (h ^ *(const Count*)(e + i)) * 1099511628211ull, h ^= h >> 29;
+    return h | 1;
+}
+}  // namespace perf::fleet
+namespace perf::instances {
 bool KeepsTexts() { return g_ready; }
 bool Seen(void* shader) {
     std::lock_guard<std::mutex> lock(g_text_mutex);

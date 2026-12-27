@@ -1,4 +1,7 @@
 #include "perf_trails.hpp"
+#include "perf_scene.hpp"
+#include "perf_fleet.hpp"
+#include "perf_flock.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 
@@ -120,6 +123,7 @@ struct Joiner {
     }
     bool Close() {
         if (!out) return true;
+        scene::Used(out, (size_t)at * sizeof(Vertex));
         context->Unmap(g_chunks[g_used].buffer, 0);
         g_chunks[g_used].vertices = at;
         ++g_used;
@@ -131,7 +135,7 @@ struct Joiner {
         at += n;
         if (copy) copy->insert(copy->end(), v, v + n);
     }
-    bool Strip(const Vertex* v, int n) {
+    bool Strip(const Vertex* v, int n, Address craft) {
         if (!out || at + n + 3 > kRoom) {
             if (!Next()) return false;
         } else {
@@ -139,6 +143,7 @@ struct Joiner {
             if (!(at & 1)) Put(&last, 1);
             Put(v, 1);
         }
+        scene::Strip(out, craft, at, n);
         Put(v, n);
         last = v[n - 1];
         return true;
@@ -174,7 +179,7 @@ bool SameAsSeen(const List& l) {
 }
 
 bool Build(const List& l, ID3D11DeviceContext* context, std::vector<Vertex>* copy = nullptr, std::vector<size_t>* starts = nullptr) {
-    if (context != g_context) Drop(), g_context = context;
+    if (scene::Real(context) != g_context) Drop(), g_context = (ID3D11DeviceContext*)scene::Real(context);
     g_whole = false, g_used = 0;
     g_seen.resize(l.count);
     Joiner j{context};
@@ -188,12 +193,12 @@ bool Build(const List& l, ID3D11DeviceContext* context, std::vector<Vertex>* cop
         g_seen[i] = {c, n};
         if (n < 3) continue;   // no triangle
         if (n > kMaxVertices) { ok = false; break; }
-        ok = j.Strip(Vertices(c), n);
+        ok = j.Strip(Vertices(c), n, c);
         ++crafts, vertices += n;
     }
     j.Close();
     if (!ok) return false;
-    g_seen_changes = TrailSite.changes, g_whole = true;
+    g_seen_changes = TrailSite.changes, g_whole = !scene::Recording();   // played, they hold places between two frames
     Add(g_total.crafts, crafts), Add(g_total.vertices, vertices);
     return true;
 }
@@ -289,6 +294,12 @@ struct Inside {
 
 void DrawDetour(Address manager) {
     const Inside inside;
+    if (flock::Resident()) {   // the scene thread has them; Resident() gives them back when that has ended
+        Skip(true);
+        if (At<char>(g_base + sdk::glob::View_TrailsEnabled)) Bind(manager), fleet::Trails();
+        else g_draw(manager);
+        return;
+    }
     const List l = Crafts(manager);
     const int mode = g_mode.load(std::memory_order_relaxed);
     if (!Backend()) {   // another renderer: nothing here fits it
@@ -318,7 +329,7 @@ void DrawDetour(Address manager) {
     const Address context = Context();
     ID3D11DeviceContext* const d3d = At<ID3D11DeviceContext*>(context, sdk::rt::ViewContext_d3d);
     FaultPrepare();
-    if (d3d == g_context && SameAsSeen(l)) Add(g_total.kept, 1);
+    if (d3d == g_context && !scene::Recording() && SameAsSeen(l)) Add(g_total.kept, 1);
     else if (!Build(l, d3d)) {
         Add(g_total.fallbacks, 1);
         Restore(l);
@@ -446,6 +457,7 @@ void Drain() {
     }
     for (int i = 0; i < 2'000 && g_inside.load(std::memory_order_acquire); ++i) Sleep(5);
 }
+bool Batched() { return g_ready && g_mode.load(std::memory_order_relaxed) == 1; }
 void Touched() {
     InterlockedIncrement(&TrailSite.changes);
     g_stale.store(true, std::memory_order_relaxed);

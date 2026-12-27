@@ -29,6 +29,7 @@
 #include "perf_autodesign.hpp"
 #include "perf_galaxy.hpp"
 #include "perf_sim_passes.hpp"
+#include "perf_scene.hpp"
 #include "perf_micro.hpp"
 #include "perf_gateway.hpp"
 #include "perf_ui.hpp"
@@ -1761,6 +1762,7 @@ void Uninstall() {
     utility_slot_prefix::Shutdown();
     aura_fleet_chunk::Shutdown();
     frame_wait::Shutdown();
+    flock::Shutdown();
     trails::Shutdown();
     exhaust::Shutdown();
     instances::Shutdown();
@@ -1853,6 +1855,7 @@ void Apply(const Settings& s) {
     writer::SetEnabled(s.save_fast_writer);
     render::SetRate(s.render_rate);
     galaxy::Configure(g_base, s.galaxy_decouple, s.galaxy_keyframe_hz, s.galaxy_profile);
+    scene::Configure(g_base, s.scene_thread, s.scene_pause_idle, s.scene_keyframe_hz);
     walks::Apply(s.frame_tree_prefetch);
     view::Apply(s.system_exit_batch);
     trails::Apply(s.craft_trail_batch);
@@ -1860,7 +1863,7 @@ void Apply(const Settings& s) {
     exhaust::Apply(s.craft_exhaust, (s.craft_display == 1 || s.craft_display == 2) && s.particle_batch);
     flock::Apply(s.craft_display, s.flock);
     instances::Apply(s.mesh_instances);
-    turrets::Apply(s.turret_store, s.turret_store_from);
+    turrets::Apply(s.turret_store, s.turret_store_from, s.scene_thread);
     particles::Apply(s.particle_batch, s.particle_scale_once, s.particle_prefetch);
     render::SetFps(s.tick_render_fps);
     ui::SetProbe(s.ui_probe);
@@ -2064,7 +2067,7 @@ std::string StatsLine() {
         snprintf(head, sizeof(head), " || profile days=%.0f tick %.2f ms/day", days, g_tick_cycles.load() * k);
         prof = head + part("opinion", g_opinion_prof) + part("rule", g_rule_prof);
     }
-    return "frame_smoothing=" + std::to_string(smoothing) + " | " + view::Stats(g_ms_per_cycle) + " | " + trails::Stats(g_ms_per_cycle) + " | " + crafts::Stats(g_ms_per_cycle) + " | " + flock::Stats(g_ms_per_cycle) + " | " + exhaust::Stats(g_ms_per_cycle) + " | " + turrets::Stats(g_ms_per_cycle) + " | " + instances::Stats(g_ms_per_cycle) + " | " + walks::Stats(g_ms_per_cycle) + particles::Stats(g_ms_per_cycle) + " | " +
+    return "frame_smoothing=" + std::to_string(smoothing) + " | " + scene::Stats() + " | " + view::Stats(g_ms_per_cycle) + " | " + trails::Stats(g_ms_per_cycle) + " | " + crafts::Stats(g_ms_per_cycle) + " | " + flock::Stats(g_ms_per_cycle) + " | " + exhaust::Stats(g_ms_per_cycle) + " | " + turrets::Stats(g_ms_per_cycle) + " | " + instances::Stats(g_ms_per_cycle) + " | " + walks::Stats(g_ms_per_cycle) + particles::Stats(g_ms_per_cycle) + " | " +
            one("opinion_cache", g_opinion_stats, g_opinion_on) +
            " | " + one("rule_cache", g_rule_stats, g_rule_on) +
            (g_rule_mode.load() == 2 ? " adaptive: " + std::to_string(g_rule_enabled_count.load()) + " rules cached, est. saving " +

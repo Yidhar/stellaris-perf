@@ -116,6 +116,9 @@ namespace glob {
     inline constexpr uintptr_t Particle_SubEntityUpdate_First = 0x10C21D0;  // Particle_SubEntityUpdate_First  score=anchor live=anchor
     inline constexpr uintptr_t Particle_SubEntityUpdate_FirstEnd = 0x10C21E7;  // Particle_SubEntityUpdate_FirstEnd  score=anchor live=anchor
     inline constexpr uintptr_t Particle_SubEntityUpdate_Second = 0x10C26CF;  // Particle_SubEntityUpdate_Second  score=anchor live=anchor
+    inline constexpr uintptr_t Scene_PlaceFind = 0x10CB630;  // Scene_PlaceFind  score=anchor live=anchor
+    inline constexpr uintptr_t Scene_PlaceOf = 0x10CAB00;  // Scene_PlaceOf  score=anchor live=anchor
+    inline constexpr uintptr_t Scene_ShipUpdate = 0x10AFE00;  // Scene_ShipUpdate  score=anchor live=anchor
     inline constexpr uintptr_t SimPF_Aura_Begin = 0xEB3886;  // SimPF_Aura_Begin  score=anchor live=anchor
     inline constexpr uintptr_t SimPF_Aura_End = 0xEB39F4;  // SimPF_Aura_End  score=anchor live=anchor
     inline constexpr uintptr_t SimPF_Aura_Hint = 0xEB38A0;  // SimPF_Aura_Hint  score=anchor live=anchor
@@ -346,11 +349,13 @@ namespace rt {
     inline constexpr std::ptrdiff_t CGameState_date_hours = 0xC0;
     inline constexpr std::ptrdiff_t CGraphicalObject_first_child = 0x80;
     inline constexpr std::ptrdiff_t CGraphics_last_present = 0xD8;
+    inline constexpr std::ptrdiff_t CGraphics_renderer = 0x10;
     inline constexpr std::ptrdiff_t CGraphics_settings = 0x70;
     inline constexpr std::ptrdiff_t CGui_hovered_object = 0x180;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_dynamic_size = 0x248;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_flag = 0x220;
     inline constexpr std::ptrdiff_t CHasFlagTrigger_vt_GetFlags = 0xF8;
+    inline constexpr std::ptrdiff_t CInGameIdler_camera = 0x218;
     inline constexpr std::ptrdiff_t CInGameIdler_paused = 0x594;
     inline constexpr std::ptrdiff_t CInGameIdler_render_rate_floor = 0x1E;
     inline constexpr std::ptrdiff_t CInGameIdler_speed = 0x590;
@@ -753,6 +758,7 @@ namespace rt {
     inline constexpr std::ptrdiff_t Galaxy_branchSlot = 0x2B8;
     inline constexpr std::ptrdiff_t Galaxy_contextAt = 0x2A0;
     inline constexpr std::ptrdiff_t Galaxy_contextCount = 0x10;
+    inline constexpr std::ptrdiff_t Galaxy_contexts = 0x8;
     inline constexpr std::ptrdiff_t Galaxy_deltaCapRva = 0x27A31E0;
     inline constexpr std::ptrdiff_t Galaxy_drawIndexed_bytes = 0x20;
     inline constexpr std::ptrdiff_t Galaxy_drawIndexed_fingerprint = 0xDFDE7230;
@@ -884,6 +890,7 @@ namespace rt {
     inline constexpr std::ptrdiff_t MeshItem_level = 0x0;
     inline constexpr std::ptrdiff_t MeshItem_mesh = 0x8;
     inline constexpr std::ptrdiff_t MeshItem_size = 0x50;
+    inline constexpr std::ptrdiff_t MeshItem_spare = 0x4;
     inline constexpr std::ptrdiff_t MeshItem_world = 0x10;
     inline constexpr std::ptrdiff_t MeshLevel_count = 0x14;
     inline constexpr std::ptrdiff_t MeshLevel_parts = 0x8;
@@ -1039,6 +1046,17 @@ namespace rt {
     inline constexpr std::ptrdiff_t SDistanceJumpInfo_jumps = 0x8;
     inline constexpr std::ptrdiff_t SFleetPathfindData_bytes = 0x20;
     inline constexpr std::ptrdiff_t SLatestShipDesign_size = 0x8;
+    inline constexpr std::ptrdiff_t SceneCamera_inverseView = 0xC0;
+    inline constexpr std::ptrdiff_t SceneCamera_projection = 0x40;
+    inline constexpr std::ptrdiff_t SceneCamera_system = 0x274;
+    inline constexpr std::ptrdiff_t ScenePicture_ship = 0x1C;
+    inline constexpr std::ptrdiff_t ScenePicture_stateCount = 0x54;
+    inline constexpr std::ptrdiff_t Scene_PlaceFind_bytes = 0xCE;
+    inline constexpr std::ptrdiff_t Scene_PlaceFind_fingerprint = 0x4C797E5F;
+    inline constexpr std::ptrdiff_t Scene_PlaceOf_bytes = 0x193;
+    inline constexpr std::ptrdiff_t Scene_PlaceOf_fingerprint = 0xC30CC310;
+    inline constexpr std::ptrdiff_t Scene_ShipUpdate_bytes = 0x826;
+    inline constexpr std::ptrdiff_t Scene_ShipUpdate_fingerprint = 0x8C72390;
     inline constexpr std::ptrdiff_t Sensor_CallDisplacement = 0x1;
     inline constexpr std::ptrdiff_t Sensor_CallOpcode = 0xE8;
     inline constexpr std::ptrdiff_t Sensor_CallSize = 0x5;
@@ -1142,6 +1160,7 @@ namespace rt {
     inline constexpr std::ptrdiff_t TurretSection_size = 0x58;
     inline constexpr std::ptrdiff_t TurretSlot_angle = 0x78;
     inline constexpr std::ptrdiff_t TurretSlot_type = 0x38;
+    inline constexpr std::ptrdiff_t TurretState_entity = 0x8;
     inline constexpr std::ptrdiff_t TurretState_next = 0x28;
     inline constexpr std::ptrdiff_t TurretState_sectionCount = 0x24;
     inline constexpr std::ptrdiff_t TurretState_sections = 0x18;
@@ -1599,6 +1618,7 @@ namespace site {
     inline constexpr uintptr_t CCountry_InvalidateRelayNetworkModifier_InvalidateChildren = 0x5D7A26;
     inline constexpr uintptr_t CFleetActionUpgradeButton_IsValid_CanAffordUpgrade = 0x16D6681;
     inline constexpr uintptr_t CGalacticObjectMapIcon_UpdateHoverIndicator_CalcCanMoveTo = 0x1797003;
+    inline constexpr uintptr_t CGameIdler_UpdateCall = 0x3D0766;
     inline constexpr uintptr_t CGameState_IsRenderFrameNeeded_CheckRefresh = 0x2E83C5;
     inline constexpr uintptr_t CGuiGraphics_Render2dTree_Visible = 0x1DCBD06;
     inline constexpr uintptr_t CInGameIdler_RenderInternal_CheckRefresh = 0xA3B194;

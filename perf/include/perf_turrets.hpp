@@ -18,8 +18,9 @@
 namespace perf::turrets {
 constexpr int kLeastDefault = 16;
 void Install(uintptr_t base);
-void Apply(int mode, int least);   // least: turrets a section must have to get a table
+void Apply(int mode, int least, bool ahead);   // least: turrets a section must have to get a table; ahead: perf_turret_ahead.hpp, while the scene thread draws
 void Drain();
+void Forget();   // the map goes: what is known of the engine's objects by their address only
 std::string Stats(double ms_per_cycle);
 
 // ---- for the mesh pass (perf_instances.cpp), on the game's thread
@@ -33,4 +34,5 @@ void Look(const Group& g);         // before Worlds(): where the ship is now
 // The matrices of the turrets [from, from + n) of a group, one every `stride` bytes. Called by several threads, for
 // different turrets; `rest` is what follows each matrix, stride - 64 bytes; everything 16 byte aligned.
 void Worlds(const Group& g, int from, int n, char* to, int stride, const void* rest);
+void Names(const Group& g, int from, int n, uint64_t* to);   // which turret each of them is, the same as long as it lives
 }  // namespace perf::turrets

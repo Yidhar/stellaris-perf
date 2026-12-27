@@ -50,6 +50,9 @@ int Generation();                        // changes with it: nothing Seen() gave
 void Release();                          // the map goes
 // the picture: per[set] crafts are coming; first[set] says where in the result to put them. Null = draw none
 Record* Open(int view, int frame, const std::vector<int>& per, std::vector<int>& first, std::vector<std::pair<int, Address>>& proxies);
+// the same for the scene thread to fill: per[set] at most
+bool Promise(int view, int frame, const std::vector<int>& per, std::vector<std::pair<int, Address>>& proxies);
+double Clock();
 int Sets();
 Record Of(const Flames& f, const Matrix& world);
 void Layer(int view, Address kind, Address renderer, unsigned layer);   // before the engine draws it: everything is bound

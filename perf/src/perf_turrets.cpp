@@ -3,6 +3,7 @@
 #include "perf_instances.hpp"
 #include "perf_pool.hpp"
 #include "perf_short_list.hpp"
+#include "perf_scene.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 namespace perf::turrets {
@@ -129,6 +131,8 @@ struct Section {
     std::unique_ptr<Turret[], FreeTable> t;
     std::vector<Address> other;            // what else is attached to the entity
     std::vector<Address> visible;          // the short list
+    std::vector<Address> assets;           // of its turrets, each once
+    uint32_t number = 0;                   // its own: another section can come to lie at the same address
     std::vector<int> order, events, newTargets;
     std::vector<float> before;             // comparing: the angles of the last frame
     std::vector<Kind> kinds;
@@ -445,7 +449,9 @@ bool Build(Address section) {
     if (weapons <= 0) return Refuse(section, kNoWeapon);
     const Address culture = Engine<Address (*)(Address)>(sdk::glob::Turret_Culture)(ship);
 
+    static uint32_t sections = 0;
     auto s = std::make_unique<Section>();
+    s->number = ++sections;
     s->entity = entity, s->data = section, s->components = components, s->weapons = weapon, s->weaponCount = weapons, s->n = n, s->ship = id, s->part = At<int>(parts, Part::section);
     s->t.reset((Turret*)_aligned_malloc((size_t)n * sizeof(Turret), 64));
     if (!s->t) return Refuse(section, kNoMemory);
@@ -476,6 +482,7 @@ bool Build(Address section) {
         Address node = 0;
         const Reason why = Why(e, entity, from, node);
         t.entity = At<Address>(e, Entity::parent) == entity ? e : 0;
+        if (const Address a = At<Address>(e, Entity::asset); std::find(s->assets.begin(), s->assets.end(), a) == s->assets.end()) s->assets.push_back(a);
         if (why != kReasons) { Add(g_total.why[why], 1); continue; }
         const Address m = At<Address>(e, Entity::mesh), type = At<Address>(m, Mesh::type), settings = At<Address>(At<Address>(m, Mesh::levels), sdk::rt::MeshLevel_parts);
         const M4 place = Load(node + sdk::rt::FlightType_nodeMatrix);
@@ -586,6 +593,7 @@ void Find(const Target& t, Spot& p) {
 }
 int Chunk() { return std::max(1, (int)(1024 * g_sections.size() / (size_t)std::max(1, g_total.turrets.load(std::memory_order_relaxed)))); }
 
+unsigned g_spotting = 0;   // not 0: Frame() is asking the engine for spots
 void Frame(float dt) {
     ++g_tick, g_attempts = 0;
     Add(g_total.frames, 1);
@@ -634,6 +642,9 @@ void Frame(float dt) {
         }
     });
     if (!read) return Broken("a weapon could not be read");
+    static unsigned stamp = 0;
+    struct Spotting { Spotting() { g_spotting = ++stamp ? stamp : ++stamp; } ~Spotting() { g_spotting = 0; } };
+    { const Spotting spotting;
     for (auto& q : g_sections) {   // new targets: the engine picks the spot
         Section& s = *q;
         if (!active(s) || s.newTargets.empty()) continue;
@@ -663,6 +674,7 @@ void Frame(float dt) {
             }
             t.spot = p->second;
         }
+    }
     }
     const float quarter = At<float>(g_base + sdk::glob::Turret_QuarterTurn), half = At<float>(g_base + sdk::glob::Turret_HalfTurn), back = At<float>(g_base + sdk::glob::Turret_TurnBack);
     const float halfBack = At<float>(g_base + sdk::glob::Turret_HalfTurnBack), on = At<float>(g_base + sdk::glob::Turret_TurnOn), point = At<float>(g_base + sdk::glob::Turret_FixedPoint);
@@ -703,6 +715,7 @@ void Frame(float dt) {
 
 // ---- the engine's walks
 
+bool AheadOn();
 struct Walk { Address rva; void* detour; void** original; };
 extern const Walk kWalks[];
 // They are put in place and taken out by a thread of their own: MinHook goes through all threads of the system for that, which takes
@@ -757,7 +770,7 @@ void AimDetour(Address section, float dt, float rotation, Address graphics) {
     const int want = g_broken ? 0 : g_want.load(std::memory_order_relaxed);
     if (g_thread && !Mine()) return g_aim(section, dt, rotation, graphics);
     if (!want && !g_mode) {
-        if (g_thread && g_armed.load(std::memory_order_relaxed) == kIn) Arm(false);
+        if (g_thread && g_armed.load(std::memory_order_relaxed) == kIn && !AheadOn()) Arm(false);
         return g_aim(section, dt, rotation, graphics);
     }
     g_thread = GetCurrentThreadId();
@@ -791,7 +804,7 @@ void AimDetour(Address section, float dt, float rotation, Address graphics) {
         }
         Frame(dt);
         g_idle = g_sections.empty() ? g_idle + 1 : 0;
-        if (g_idle > 3000 && Arm(false)) g_idle = 0;
+        if (g_idle > 3000 && !AheadOn() && Arm(false)) g_idle = 0;
     }
     if (g_broken) return g_aim(section, dt, rotation, graphics);
     const int n = At<int>(section, SectionData::partCount);
@@ -859,9 +872,14 @@ Address MakeDetour(Address section, int index, int view) {   // every frame the 
     }
     return g_make(section, index, view);
 }
+int g_ahead_clock = 0;
+#include "perf_turret_ahead.hpp"
 bool UpdateDetour(Address scene, Address e, double dt, double now, Address m, float volume) {
     bool r = false;
+    if (!g_walk_depth && AheadOn() && Mine()) WalkAhead(e);
+    ++g_walk_depth;
     Shortly(e, [&] { r = g_update(scene, e, dt, now, m, volume); });
+    --g_walk_depth;
     return r;
 }
 void TreeDetour(Address e, Address at) { Shortly(e, [&] { g_tree(e, at); }); }
@@ -1000,9 +1018,15 @@ const Code kCode[] = {
     {"EffectOf", sdk::glob::Turret_EffectOf, sdk::rt::Turret_EffectOf_bytes, sdk::rt::Turret_EffectOf_fingerprint},
     {"Rotate", sdk::glob::Turret_Rotate, sdk::rt::Turret_Rotate_bytes, sdk::rt::Turret_Rotate_fingerprint},
 };
-bool Same() {
+const Code kAheadCode[] = {
+    {"PlaceFind", sdk::glob::Scene_PlaceFind, sdk::rt::Scene_PlaceFind_bytes, sdk::rt::Scene_PlaceFind_fingerprint},
+    {"PlaceOf", sdk::glob::Scene_PlaceOf, sdk::rt::Scene_PlaceOf_bytes, sdk::rt::Scene_PlaceOf_fingerprint},
+    {"ShipUpdate", sdk::glob::Scene_ShipUpdate, sdk::rt::Scene_ShipUpdate_bytes, sdk::rt::Scene_ShipUpdate_fingerprint},
+};
+template <size_t N>
+bool Same(const Code (&code)[N]) {
     bool same = true;
-    for (const Code& c : kCode) {
+    for (const Code& c : code) {
         uint32_t h = 2166136261u;
         const auto* p = (const uint8_t*)(g_base + c.rva);
         for (ptrdiff_t i = 0; i < c.bytes; ++i) h = (h ^ p[i]) * 16777619u;
@@ -1017,7 +1041,7 @@ bool Same() {
 
 void Install(uintptr_t base) {
     g_base = base;
-    g_ready = Same() && MH_CreateHook((void*)(base + sdk::fn::Turret_Aim), (void*)&AimDetour, (void**)&g_aim) == MH_OK;
+    g_ready = Same(kCode) && MH_CreateHook((void*)(base + sdk::fn::Turret_Aim), (void*)&AimDetour, (void**)&g_aim) == MH_OK;
     for (const Walk* w = kWalks; g_ready && w->rva; ++w) g_ready = MH_CreateHook((void*)(base + w->rva), w->detour, w->original) == MH_OK;
     if (g_ready) {   // plain arithmetic: which way round the engine turns
         alignas(16) float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1026,10 +1050,19 @@ void Install(uintptr_t base) {
         const float c = cosf(.3f), s = g_side * sinf(.3f), want[16] = {c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1};
         for (int i = 0; i < 16; ++i) g_ready = g_ready && fabsf(m[i] - want[i]) < 1e-5f;
     }
+    g_ahead_ready = g_ready && Same(kAheadCode) && MH_CreateHook((void*)(base + sdk::glob::Scene_PlaceFind), (void*)&PlaceFindDetour, (void**)&g_place_find) == MH_OK &&
+                    MH_CreateHook((void*)(base + sdk::glob::Scene_ShipUpdate), (void*)&ShipUpdateDetour, (void**)&g_ship_update) == MH_OK;
     Log("turret_store: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
-void Apply(int mode, int least) {
+void Ahead_(bool on) {   // the two hooks of perf_turret_ahead.hpp
+    if (on == g_ahead_on) return;
+    for (const Address at : {sdk::glob::Scene_PlaceFind, sdk::glob::Scene_ShipUpdate}) on ? MH_QueueEnableHook((void*)(g_base + at)) : MH_QueueDisableHook((void*)(g_base + at));
+    if (MH_ApplyQueued() == MH_OK) g_ahead_on = on;
+    else Log("turret_store: reading ahead could not be switched");
+}
+
+void Apply(int mode, int least, bool ahead) {
     if (!g_ready || mode < 0 || mode > 2 || fault::On(fault::kLayout)) mode = 0;
     g_least = std::clamp(least, 4, 1000);
     if (mode && !instances::WatchPass()) {
@@ -1040,6 +1073,7 @@ void Apply(int mode, int least) {
         g_on = MH_EnableHook((void*)(g_base + sdk::fn::Turret_Aim)) == MH_OK;
         if (!g_on) Log("turret_store: the hook could not be enabled"), mode = 0;
     }
+    Ahead_(ahead && g_ahead_ready && g_on && mode == 1);
     if (!mode && g_on) {
         // AimDetour performs GiveBack() on the game thread when g_want becomes
         // zero.  Do not stop the hook before that transition has completed.
@@ -1054,6 +1088,7 @@ void Apply(int mode, int least) {
     g_want.store(mode);   // the game's thread takes it up with the next frame that shows ships
 }
 
+void Forget() { g_names.clear(), ForgetAhead(); }
 void Drain() {   // the game's thread gives everything back at its next frame
     g_want.store(0);
     for (int i = 0; i < 6000 && g_live.load(std::memory_order_acquire); ++i) Sleep(5);
@@ -1086,6 +1121,11 @@ Group Of(uintptr_t mesh) {
 void Look(const Group& g) {
     Section& s = *(Section*)g.section;
     s.world = Load(At<Address>(s.entity, Entity::mesh) + Mesh::matrix), s.heading = HeadingOf(s.entity);
+}
+void Names(const Group& g, int from, int n, uint64_t* to) {
+    const Section& s = *(Section*)g.section;
+    const int first = s.kinds[g.kind].start + from;
+    for (int i = 0; i < n; ++i) to[i] = 1ull << 63 | (uint64_t)s.number << 24 | (uint32_t)s.order[first + i];
 }
 void Worlds(const Group& g, int from, int n, char* to, int stride, const void* rest) {
     Section& s = *(Section*)g.section;

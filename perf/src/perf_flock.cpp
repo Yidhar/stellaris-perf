@@ -1,4 +1,6 @@
 #include "perf_exhaust.hpp"
+#include "perf_fleet.hpp"
+#include "perf_scene.hpp"
 #include "perf_flock.hpp"
 #include "perf_fault.hpp"
 #include "perf_trails.hpp"
@@ -15,7 +17,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -78,6 +82,7 @@ struct Kind {
 };
 std::vector<Kind> g_kinds;
 
+struct Own;
 struct Slot {
     Address shell, entity, mesh, constants;
     uint32_t id;
@@ -90,6 +95,15 @@ struct Slot {
     double rate;
     int wait;            // frames until it is looked at again
     exhaust::Flames* flames;   // null = the engine's
+    // while the scene thread has the crafts (perf_flock_resident.hpp)
+    std::shared_ptr<Own> trail;
+    M4 local;
+    float shown[3], step[3], shown_yaw, shown_age, scale;
+    float known_age;           // what the shell has
+    uint32_t row;
+    uint16_t look;
+    bool placed;
+    uint64_t looks;
 };
 struct Part { Address object, instance; };
 struct Placed { float centre[3], radius; };
@@ -186,7 +200,7 @@ float TurnStep(float from, float to, float turn, float dt) {
     const float step = turn / g_now.day * (d * dt) * 10.f;
     return fabsf(step) > fabsf(d) ? d : step;
 }
-void Fly(Slot& s, const Sim& c, float dt) {
+void Fly(Slot& s, const Sim& c, float dt, Math2Fn arc = g_atan2) {
     if (c.at[0] != s.last[0] || c.at[1] != s.last[1] || c.at[2] != s.last[2]) {
         for (int k = 0; k < 3; ++k) s.target[k] = c.at[k] + s.offset[k];
         const float d[3] = {s.target[0] - s.pos[0], s.target[1] - s.pos[1], s.target[2] - s.pos[2]};
@@ -205,8 +219,9 @@ void Fly(Slot& s, const Sim& c, float dt) {
     if (0.f > (s.target[2] - s.pos[2]) * s.vel[2] + (y * s.vel[1] + x * s.vel[0])) s.vel[0] = s.vel[1] = s.vel[2] = 0;
     for (int k = 0; k < 3; ++k) s.pos[k] = dt * s.vel[k] + s.pos[k];
     const float turn = c.turn > 0.157079637f ? c.turn : 0.157079637f;
-    s.yaw = TurnStep(s.yaw, g_atan2(s.vel[2], s.vel[0]) - 1.57079637f, turn, dt) + s.yaw;
+    s.yaw = TurnStep(s.yaw, arc(s.vel[2], s.vel[0]) - 1.57079637f, turn, dt) + s.yaw;
 }
+void LaunchFrom(const Slot& s, const float* l, const float* pos, float* out);
 // During the first two seconds it comes out of its carrier in a straight line.
 void Launch(const Slot& s, Address craft, const float* pos, float* out) {
     memcpy(out, pos, 12);
@@ -218,6 +233,9 @@ void Launch(const Slot& s, Address craft, const float* pos, float* out) {
     float c[4];
     ((Address(*)(Address, float*))(g_base + sdk::glob::Flight_ShipPlace))(At<Address>(g_now.places, sdk::rt::FlightPlace_data) + (Address)i * sdk::rt::FlightPlace_size, c);
     const float l[3] = {c[0] + s.launchPos[0], c[1] + s.launchPos[1], c[2] + s.launchPos[2]};
+    LaunchFrom(s, l, pos, out);
+}
+void LaunchFrom(const Slot& s, const float* l, const float* pos, float* out) {
     float u[3] = {pos[0] - l[0], pos[1] - l[1], pos[2] - l[2]};
     const float d2 = u[1] * u[1] + u[2] * u[2] + u[0] * u[0] + 0.f;
     if (d2 > 0) {
@@ -267,7 +285,7 @@ bool Segment(Vertex& a, Vertex& b, uint16_t along, const float* from, const floa
     b = {{to[0] - nz, to[1] - ny, to[2] - nx}, 1, along, 1.f};
     return true;
 }
-bool Follow(Trail& t, const float* at, float dt, float fading) {   // true: the vertices changed
+template <class T> bool Follow(T& t, const float* at, float dt, float fading) {   // true: the vertices changed
     t.time = dt + t.time;
     if (0x1.111112p-5f >= t.time) return false;
     const int n = t.count;
@@ -461,6 +479,10 @@ void Attach(Slot& s) {
 struct Shells { Address* data; int count; };
 Shells List(Address manager) { return {At<Address*>(manager, sdk::rt::FlightManager_crafts + kData), At<int>(manager, sdk::rt::FlightManager_crafts + kCount)}; }
 
+bool Residing();
+void Enroll(Slot& s);
+void HandOne(int i);
+void FreeRow(const Slot& s);
 void Import(int i, Address shell) {
     Slot& s = g_slots[i];
     s = {};
@@ -470,15 +492,20 @@ void Import(int i, Address shell) {
     memcpy(s.pos, (void*)(shell + CraftShell::pos), offsetof(Slot, launchPos) - offsetof(Slot, pos));
     memcpy(s.launchPos, (void*)(shell + CraftShell::launchPos), 24);
     s.flames = s.mesh && g_mode != 3 ? exhaust::Seen(s.entity) : nullptr;
+    if (Residing()) Enroll(s);
 }
 static_assert(offsetof(Slot, launchPos) - offsetof(Slot, pos) == CraftShell::id - CraftShell::pos && offsetof(Slot, age) - offsetof(Slot, pos) == CraftShell::age - CraftShell::pos);
 static_assert(sdk::rt::ViewCrafts_list == sdk::rt::FlightManager_crafts + kData && sdk::rt::ViewCrafts_count == sdk::rt::FlightManager_crafts + kCount);
 
+bool Finish();
 void Resize(int n) {
+    Finish();
     g_slots.resize(n), g_shells.resize(n), g_parts.resize((size_t)n * kMaxEmitters), g_world.resize(n), g_placed.resize(n), g_state.resize(n);
     if (g_flying) g_flock.crafts.resize(n);
 }
+void DropRows();
 void Forgotten() {
+    Finish(), DropRows();
     g_detaching.clear();
     Resize(0);
     g_kinds.clear();
@@ -520,7 +547,7 @@ void Reconcile(const Shells& l) {
             g_slots[i].fresh = true;
         }
     }
-    for (const Kept& k : kept) if (lost[k.slot.shell]) exhaust::Lost(k.slot.entity);   // before a new one at the same address is seen
+    for (const Kept& k : kept) if (lost[k.slot.shell]) FreeRow(k.slot), exhaust::Lost(k.slot.entity);   // before a new one at the same address is seen
     for (const int i : fresh) {
         Import(i, l.data[i]);
         if (g_flying) PlaceBoid(i);
@@ -565,6 +592,10 @@ bool Scan() {
     });
 }
 
+#include "perf_flock_resident.hpp"
+bool Residing() { return g_resident; }
+void FreeRow(const Slot& s) { if (g_resident && s.trail) g_rows_free.push_back(s.row); }
+
 using ShotFn = bool (*)(Address, float, Address, Address);
 void Shots(Address shell, float dt, Address gc) {   // what is flying at this craft
     for (int i = At<int>(shell, CraftShell::shots + kCount) - 1; i >= 0; --i) {
@@ -593,6 +624,7 @@ void SwapOut(int i) {
         g_slots[i] = g_slots[last], g_shells[i] = g_shells[last], g_world[i] = g_world[last], g_placed[i] = g_placed[last], g_state[i] = g_state[last];
         memcpy(&g_parts[(size_t)i * kMaxEmitters], &g_parts[(size_t)last * kMaxEmitters], sizeof(Part) * kMaxEmitters);
         if (g_flying) g_flock.crafts[i] = g_flock.crafts[last];
+        if (g_resident) g_input[i] = g_input[last];
     }
     Resize(last);
 }
@@ -608,6 +640,7 @@ void Specials(Address manager, float dt, bool paused) {
             Shots(s.shell, dt, gc);
             continue;
         }
+        if (g_resident && s.detached) HandOne(i), s.look = fleet::kNoClass;
         Attach(s);
         ((void (*)(Address, float, Address))(g_base + sdk::fn::View_CraftFrame))(s.shell, dt, gc);
         const Address before = s.entity;
@@ -615,10 +648,12 @@ void Specials(Address manager, float dt, bool paused) {
         const bool gone = At<uint8_t>(s.shell, CraftShell::gone) != 0;
         if (s.entity != before || gone) exhaust::Lost(before), s.flames = nullptr;   // the shell may have let go of it already
         if (!gone) {
+            s.known_age = At<float>(s.shell, CraftShell::age);
             if (s.entity != before) s.mesh = s.entity ? At<Address>(s.entity, Entity::mesh) : 0, s.kind = 255, s.flames = s.mesh ? exhaust::Seen(s.entity) : nullptr;
             continue;
         }
         Add(g_total.deaths, 1);
+        FreeRow(s);
         const Address shell = s.shell;
         ((void (*)(Address, Address))(g_base + sdk::glob::Flight_Drop))(shell, gc);
         Virtual<void>(shell, 0, 1);
@@ -805,6 +840,7 @@ void Adopt() {
         s.kind = (uint8_t)k, s.detached = true, s.rate = At<double>(s.entity, Entity::rate), s.constants = At<Address>(s.mesh, sdk::rt::FlightMesh_constants), s.fresh = true;
         memcpy((void*)s.constants, (void*)(s.shell + CraftShell::custom), sdk::rt::Flight_constantBytes);
         g_detaching.push_back(s.entity);
+        if (g_resident) Look(s);
         ++changed;
     }
     Detach();
@@ -812,6 +848,19 @@ void Adopt() {
     g_total.kinds = (int)g_kinds.size();
 }
 
+// The entities the engine keeps are placed by it, where the last loop put them.
+void ByEngine(bool paused) {
+    for (int i = 0; i < (int)g_slots.size(); ++i) {
+        const Slot& s = g_slots[i];
+        if (s.kind != 255 || !s.entity || !s.placed || (g_state[i] & 15) != kFly) continue;
+        ((void (*)(Address, const M4*))(g_base + sdk::glob::Flight_SetTransform))(s.entity, &s.local);
+        const Address g = At<Address>(At<Address>(s.entity), sdk::rt::FlightAsset_shading);
+        float* d = &At<float>(s.shell, CraftShell::custom);
+        if (g) d[0] = At<float>(g, sdk::rt::FlightShading_first), d[1] = At<float>(g, sdk::rt::FlightShading_first + 4), d[2] = At<float>(g, sdk::rt::FlightShading_perAge) * s.shown_age, d[3] = At<float>(g, sdk::rt::FlightShading_fourth);
+        else d[0] = 0, d[1] = 1, d[2] = 0, d[3] = 1;
+        ((void (*)(Address, const void*, int))(g_base + sdk::glob::Flight_SetConstants))(s.entity, d, (int)sdk::rt::Flight_constantBytes);
+    }
+}
 void Release() {   // the engine takes over from here; the shells hold everything it needs
     for (Slot& s : g_slots)
         if (At<uint32_t>(s.shell, CraftShell::id) == s.id && At<Address>(s.shell, CraftShell::entity) == s.entity) Attach(s);
@@ -822,6 +871,7 @@ void Exhaust(bool allowed, float rate);
 void Fail(const char* what) {
     Add(g_total.faults, 1);
     g_broken = true;
+    Settle();
     Log("craft_display: %s; off until the next start", what);
     Exhaust(false, 1.f);
     Release();
@@ -840,6 +890,7 @@ void Exhaust(bool allowed, float rate) {
     exhaust::Sweep();
     const bool want = allowed && exhaust::Want();
     if (want == exhaust::On()) return;
+    Settle();
     for (Slot& s : g_slots) {   // the engine may have put another craft in the place of one since the last frame
         if (At<uint32_t>(s.shell, CraftShell::id) == s.id && At<Address>(s.shell, CraftShell::entity) == s.entity) continue;
         exhaust::Lost(s.entity);
@@ -961,10 +1012,14 @@ bool Flames(Address scene, int view, int frame, int tree, unsigned views, const 
     return true;
 }
 
+#include "perf_flock_picture.hpp"
+
 void Draw(Address scene, double dt, Address camera, int view, int frame, int tree) {
     const int n = (int)g_slots.size();
     if (!n || (!g_total.detached.load(std::memory_order_relaxed) && !exhaust::On())) return;
     Clock c{g_total.draw};
+    if (g_resident && !Wanted()) Settle();
+    if (g_resident) return DrawResident(scene, dt, camera, view, frame, tree);
     const unsigned views = At<unsigned>(scene, sdk::rt::FlightScene_views);
     if ((int)g_frames.size() <= tree) g_frames.resize(tree + 1, -1);
     const bool first = frame != g_frames[tree], flames = At<uint8_t>(scene, sdk::rt::FlightScene_flames) != 0;
@@ -1313,6 +1368,13 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
         std::lock_guard<std::mutex> lock(g_params_mutex);
         g_params = g_new_params;
     }
+    const bool whole = Finish();
+    if (g_resident && (want != g_mode || !whole)) {
+        if (g_manager == manager && Now(manager, dt) && g_system == At<uint32_t>(manager)) Renew(List(manager)), Settle();
+        else Forgotten(), exhaust::Clear();
+        if (!whole) g_broken = true, Log("craft_display: a fault while flying the crafts; off until the next start");
+    }
+    if (!whole) return Update(manager, dt, engine);
     if (want != g_mode) {
         if (!want || want == 3 || g_mode == 3) {
             if (g_manager == manager && Now(manager, dt) && g_system == At<uint32_t>(manager)) {
@@ -1374,18 +1436,21 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
     const bool paused = g_now.paused;
     const float rate = paused ? 0.f : ((float (*)(Address))(g_base + sdk::fn::Flight_PictureRate))(g_now.idler);
     exhaust::Advance((double)dt * rate);
-    if (!l.count) { Prune(); Strays(manager, g_now.dt); return true; }
-    if (!Scan()) { Fail("a fault while reading the crafts"); engine(manager, dt); return true; }
+    if (!l.count) { if (g_resident) DropRows(); Prune(); Strays(manager, g_now.dt); return true; }
+    if (g_resident && !Wanted()) Settle();
+    if (!(g_resident ? Gather() : Scan())) { Fail("a fault while reading the crafts"); engine(manager, dt); return true; }
     int again = 0;
     for (const Worker& w : g_worker) again += w.again;
     if (again)
         for (int i = 0; i < l.count; ++i)
             if (g_state[i] == 0xff) {
+                FreeRow(g_slots[i]);
                 exhaust::Lost(g_slots[i].entity);
                 Import(i, l.data[i]);
                 if (g_flying) PlaceBoid(i);
                 Sim sim;
                 g_state[i] = (uint8_t)(Read(g_slots[i].id, sim) | (At<int>(l.data[i], CraftShell::shots + kCount) ? kShots : 0));
+                if (g_resident) GatherOne(i);
                 g_settled = false;
             }
     Specials(manager, g_now.dt, paused);
@@ -1394,7 +1459,12 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
     if (paused)   // the engine still shows what is gone from the simulation, where it is
         for (uint8_t& s : g_state) if ((s & 15) == kDead || (s & 15) == kAway) s = kFly;
     Adopt();
-    if (paused && g_settled) Add(g_total.still, 1);
+    if (!g_resident && Wanted()) Enter();
+    if (g_resident) {
+        if (paused && g_settled) Add(g_total.still, 1);
+        ByEngine(paused);
+        Kick(g_now.dt, paused);
+    } else if (paused && g_settled) Add(g_total.still, 1);
     else if (!Move(g_now.dt, paused, rate)) { Fail("a fault while moving the crafts"); return true; }
     g_settled = paused;
     int detached = 0;
@@ -1405,6 +1475,11 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
 }
 
 void Forget() { Forgotten(); g_checks.clear(); }
+bool Resident() {
+    if (g_resident && !Wanted()) Settle();
+    return g_resident && g_newest;
+}
+void Shutdown() { g_crew.End(); }
 
 void Drain() {   // the game's thread gives everything back at its next frame
     g_want.store(0);
@@ -1430,7 +1505,7 @@ std::string Stats(double ms_per_cycle) {
              t.move.load() * ms_per_cycle / frames, t.draw.load() * ms_per_cycle / frames, t.visible.load() / frames, t.steps.load() / frames, t.adopted.load(), t.returned.load(), t.engine.load(), t.deaths.load(),
              t.faults.load(), t.checked.load(), t.mismatches.load(), t.lists.load(), t.list_mismatches.load(), percentile(t.off, .5), percentile(t.off, .95), percentile(t.off, .99), percentile(t.off, 1),
              percentile(t.off_sim, .5), percentile(t.off_sim, .95), percentile(t.off_sim, .99), percentile(t.off_sim, 1));
-    return b;
+    return std::string(b) + " resident=" + std::to_string(g_resident);
 }
 
 }  // namespace perf::flock

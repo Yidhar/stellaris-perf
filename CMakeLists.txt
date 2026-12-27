@@ -55,6 +55,7 @@ add_library(stellaris_perf SHARED
     perf/src/perf_save.cpp
     perf/src/perf_writer.cpp
     perf/src/perf_render.cpp
+    perf/src/perf_scene.cpp
     perf/src/perf_galaxy.cpp
     perf/src/perf_galaxy_capture.cpp
     perf/src/perf_galaxy_gpu.cpp
@@ -202,6 +203,12 @@ add_executable(exhaust_test tests/exhaust_test.cpp)
 target_include_directories(exhaust_test PRIVATE perf/include)
 target_link_libraries(exhaust_test PRIVATE d3d11 d3dcompiler)
 
+# scene_test.exe: frames written down and played again against the same calls made at once, on the software renderer; objects
+# and the camera between two frames (no game needed)
+add_executable(scene_test tests/scene_test.cpp perf/src/perf_pool.cpp)
+target_include_directories(scene_test PRIVATE perf/include)
+target_link_libraries(scene_test PRIVATE d3d11 d3dcompiler)
+
 # pool_test.exe: the plugin's threads: every element once, exceptions, jobs in quick succession (no game needed)
 add_executable(pool_test tests/pool_test.cpp perf/src/perf_pool.cpp)
 target_include_directories(pool_test PRIVATE perf/include)
@@ -219,7 +226,7 @@ add_executable(available_test tests/available_test.cpp)
 target_include_directories(available_test PRIVATE perf/include sdk)
 target_link_libraries(available_test PRIVATE minhook)
 
-foreach(target stellaris_perf stellaris_bench tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test)
+foreach(target stellaris_perf stellaris_bench tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

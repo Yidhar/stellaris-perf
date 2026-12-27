@@ -1,0 +1,114 @@
+[
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 1754.4,
+"shown_fps": 60.1,
+"longest_ms": 25.4
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 2108.8,
+"shown_fps": 10.7,
+"longest_ms": 121.7
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 1250.6,
+"shown_fps": 60.0,
+"longest_ms": 24.4
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 1892.0,
+"shown_fps": 11.6,
+"longest_ms": 105.5
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 1436.2,
+"shown_fps": 59.9,
+"longest_ms": 24.7
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 1896.7,
+"shown_fps": 12.7,
+"longest_ms": 91.7
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 1020.5,
+"shown_fps": 59.8,
+"longest_ms": 22.2
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 1238.1,
+"shown_fps": 14.9,
+"longest_ms": 82.8
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 1195.3,
+"shown_fps": 60.2,
+"longest_ms": 22.7
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 1341.0,
+"shown_fps": 15.3,
+"longest_ms": 106.3
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 687.3,
+"shown_fps": 59.7,
+"longest_ms": 22.0
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 616.2,
+"shown_fps": 21.9,
+"longest_ms": 52.9
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 494.0,
+"shown_fps": 59.7,
+"longest_ms": 36.8
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 647.7,
+"shown_fps": 22.4,
+"longest_ms": 53.2
+},
+{
+"scene_thread": 1,
+"days": 2,
+"ms_per_day": 507.1,
+"shown_fps": 60.1,
+"longest_ms": 23.4
+},
+{
+"scene_thread": 0,
+"days": 2,
+"ms_per_day": 545.4,
+"shown_fps": 25.7,
+"longest_ms": 55.8
+}
+]

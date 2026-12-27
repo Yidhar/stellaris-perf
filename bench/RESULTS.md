@@ -585,6 +585,40 @@ One stop is still there: on the first of some month the heavy save halts for sev
 
 Data: [`simulation-0.10.2`](data/simulation-0.10.2).
 
+## The inside of a system on its own thread (`scene_thread`, Stellaris 4.6.2)
+
+`scene_thread` switched off and on in turn within one session, every other option on in both, speed 5, 1920x1080 at
+60 Hz, Ryzen 9 7950X. Shown frames are counted at the swap chain. The ratio compares each piece with its two neighbours.
+
+| Scene | ms per game day, off / on | ratio | shown frames/s, off / on | longest gap in ms, off / on |
+|---|---:|---:|---:|---:|
+| strike craft battle (`stress46_h`), from start to end, two battles | 1,390 / 949 | 0.64, 0.76 | 16 / 60 | 123 / 37 |
+| 100 ships with 53,200 turrets against 230 ships | 1,064 / 840 | 0.80 | 15 / 60 | 475 / 23 |
+| ordinary battle, 225 ships | 177 / 158 | 0.88 | 35 / 60 | 45 / 21 |
+| calm system, `b46_2350` | 274 / 220 | 0.80 | 44 / 60 | 304 / 19 |
+| the same in another session, the last build but one | 282 / 232 | 0.82 | 44 / 60 | 111 / 20 |
+
+A strike craft battle never runs the same way twice and gets cheaper towards its end, so one of its two battles began with
+the option off and the other with it on. The ordinary battle was run in one order only.
+
+What is not drawing gets slower while the option is on: 5 % for the turret scene, 1 and 24 % for the two strike craft
+battles. The likely reason, not verified, is memory bandwidth shared with the thread that draws. Two or three helper
+threads instead of five made no difference.
+
+Three saves of one paused moment with the option on, off and on again were identical byte for byte (strike craft battle
+twice, calm system three times). Pictures of the paused scene differ from the game's own as much as two of the game's own
+differ from each other.
+
+Other plug-ins' hooks on `IDXGISwapChain::Present`: none of their calls came from the drawing thread in two minutes of a
+calm system and one of the strike craft battle; the main thread made one for every frame handed over. A command of the MCP
+bridge took 81 ms on average instead of 13, because the game hands over ten frames a second.
+
+Loading a save from the game's own menu while a system is in view (paused, running, in the middle of a battle, with 14
+mods), going to the main menu and quitting were each tried at least once with the released code or the build before it.
+Not tried: a real switch to exclusive fullscreen, displays other than 60 Hz, recorders and overlays that hook `Present` only.
+
+Data: [`scene-thread-0.11.0`](data/scene-thread-0.11.0).
+
 ## Tried, no measurable effect (not shipped)
 
 | Idea | Save | Wall time | Process CPU |

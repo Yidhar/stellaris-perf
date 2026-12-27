@@ -1,8 +1,11 @@
 #include "perf_view.hpp"
+#include "perf_render.hpp"
+#include "perf_scene.hpp"
 #include "perf_bulk.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_flock.hpp"
 #include "perf_trails.hpp"
+#include "perf_turrets.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 
@@ -184,6 +187,14 @@ Address AssetDetour(Address self, unsigned flags) {
 
 void (*g_crafts)(Address, float);
 void CraftsDetour(Address self, float dt) {
+    if (scene::Recording()) {   // a pass that will hand over no picture leaves it to the next (perf_render.hpp)
+        static float held = 0;
+        static Address whose = 0;
+        if (self != whose) whose = self, held = 0;
+        if (held + dt <= render::kLongestStep && render::Spare()) { held += dt; return; }
+        dt = render::Together(dt, held);
+        render::ShipsMoved();
+    }
     Region r;
     if (!flock::Update(self, dt, g_crafts)) g_crafts(self, dt);
 }
@@ -196,6 +207,14 @@ void ClearDetour(Address self) {
 ShipsFn g_sync = nullptr, g_ships_wrapper = nullptr;
 std::atomic<bool> g_ships_timed{false};
 void Sync(void* self, float a, float b, const void* system) {
+    if (scene::Recording()) {
+        static float held_a = 0, held_b = 0;
+        static void* whose = nullptr;
+        if (self != whose) whose = self, held_a = held_b = 0;
+        if (held_a + a <= render::kLongestStep && render::Spare()) { held_a += a, held_b += b; return; }
+        a = render::Together(a, held_a), b = render::Together(b, held_b);
+        render::ShipsMoved();
+    }
     Region r;
     g_sync(self, a, b, system);
 }
@@ -211,6 +230,8 @@ void TeardownDetour(Address self) {   // to the main menu, or another save
     flock::Forget();
     exhaust::Release();
     trails::Release();
+    turrets::Forget();
+    render::Forget();
 }
 
 Hook g_exit_hooks[] = {
@@ -312,6 +333,7 @@ bool ShareCrafts() {
     return g_crafts_shared;
 }
 
+bool Waits() { return g_sync_hook[0].on && g_shared_hooks[0].on; }
 bool ExitBatchOn() { return g_mode.load(std::memory_order_relaxed) != 0; }
 
 void StopCrafts() {
