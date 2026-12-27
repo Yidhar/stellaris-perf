@@ -312,6 +312,14 @@ bool ShareCrafts() {
     return g_crafts_shared;
 }
 
+bool ExitBatchOn() { return g_mode.load(std::memory_order_relaxed) != 0; }
+
+void StopCrafts() {
+    if (!g_crafts_shared) return;
+    if (Queue(g_shared_hooks, false) && MH_ApplyQueued() == MH_OK) g_crafts_shared = false;
+    else Log("system view: strike-craft shared hooks could not be disabled");
+}
+
 bool ShareShips(ShipsFn wrapper, ShipsFn* inner) {
     if (!g_sync) return false;
     g_ships_wrapper = wrapper;

@@ -1,7 +1,9 @@
 #include "perf_ai.hpp"
+#include "perf_autodesign.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
+#include "perf_weight.hpp"
 #include "perf_shared.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
@@ -85,6 +87,10 @@ Fn OrigOf(void* fn) {
 }
 
 uint64_t UpdateDetour(void* self, void* b, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
+    if (g_phase.load(std::memory_order_acquire) && !g_on.load(std::memory_order_relaxed) && !frame_wait::enabled.load(std::memory_order_relaxed)) {
+        const Fn orig = OrigOf(SlotFn(self));
+        if (orig) { const bool old_in=t_in_update; t_in_update = true; const uint64_t r = orig(self,b,c,d,e,f,g,h); t_in_update = old_in; return r; }
+    }
     if (g_phase.load(std::memory_order_acquire)) {
         int i = -1;
         for (int k = 0; k < g_n; ++k) {
@@ -114,9 +120,10 @@ uint64_t UpdateDetour(void* self, void* b, void* c, void* d, uint64_t e, uint64_
                     shared->ai_heavy_country = (uint32_t)target;
                     InterlockedExchange((volatile LONG*)&shared->ai_heavy_active, 1);
                 }
+                const bool old_in=t_in_update;
                 t_in_update = true;
                 const uint64_t r = orig(obj, b, c, d, e, f, g, h);
-                t_in_update = false;
+                t_in_update = old_in;
                 if (shared) InterlockedExchange((volatile LONG*)&shared->ai_heavy_active, 0);
                 g_cost[target] = __rdtsc() - t0;
                 g_inflight.fetch_sub(1, std::memory_order_acq_rel);
@@ -169,10 +176,24 @@ void HookClasses(void* const* arr, int n) {
 uint64_t ParallelDetour(void* arr_, void* n_, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     void* const* arr = (void* const*)arr_;
     const int n = (int)(intptr_t)n_;
+    const bool functional = g_on.load(std::memory_order_relaxed) ||
+                            frame_wait::enabled.load(std::memory_order_relaxed) ||
+                            g_nested_inline.load(std::memory_order_relaxed) || weight::Enabled() ||
+                            weight::DesignMode() == 2 || autodesign::NeedsAiContext();
+    if (!functional) return g_orig_parallel(arr_, n_, c, d, e, f, g, h);
     if (n <= 0 || n > kMaxCountries || g_phase.load(std::memory_order_relaxed)) return g_orig_parallel(arr_, n_, c, d, e, f, g, h);
     HookClasses(arr, n);
     g_arr = arr;
     g_n = n;
+    if (!g_on.load(std::memory_order_relaxed) && !frame_wait::enabled.load(std::memory_order_relaxed)) {
+        g_arr = arr; g_n = n;
+        for (int i=0;i<n;++i) g_order[i]=i;
+        g_generation.fetch_add(1, std::memory_order_release);
+        g_phase.store(true, std::memory_order_release);
+        const uint64_t r = g_orig_parallel(arr_, n_, c, d, e, f, g, h);
+        g_phase.store(false, std::memory_order_release);
+        return r;
+    }
     // last phase's cost by pointer; a country not seen then ranks first
     uint64_t est[kMaxCountries];
     for (int i = 0; i < n; ++i) {

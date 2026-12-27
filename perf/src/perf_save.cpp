@@ -1,6 +1,7 @@
 #include "perf_save.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
+#include "perf_count.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
 
@@ -33,7 +34,11 @@ SprintfFn g_orig_sprintf = nullptr;
 SnprintfFn g_orig_snprintf = nullptr;
 bool g_installed = false;
 std::atomic<bool> g_on{ false };
-std::atomic<uint64_t> g_fast{ 0 }, g_slow{ 0 };
+struct SaveCountTag;
+// These counters are written on the save thread(s).  The old fetch_add path
+// emitted a locked RMW for every formatted number, even when the fast path was
+// enabled only for its output and the counters were not being profiled.
+using SaveCounts = perf::ThreadCounts<SaveCountTag, 2>;
 
 enum Format { kD, kU, kLld, kS, kFixed, kPadLld, kLldDotS, kNegLldDotS, kCount };
 const char* const kFormats[kCount] = { "%d", "%u", "%lld", "%s", "%s%lld.%0.5d", "%0*lld", "%lld.%s", "-%lld.%s" };
@@ -151,11 +156,11 @@ int SprintfDetour(char* buf, const char* fmt, ...) {
         r = Fast(which, tmp, va);
         memcpy(buf, tmp, (size_t)r);
         buf[r] = 0;
-        g_fast.fetch_add(1, std::memory_order_relaxed);
+        SaveCounts::Add(0);
     } else {
         r = g_core(*g_options() | kSprintfOption, buf, (size_t)-1, fmt, nullptr, va);
         if (r < 0) r = -1;
-        g_slow.fetch_add(1, std::memory_order_relaxed);
+        SaveCounts::Add(1);
     }
     va_end(va);
     return r;
@@ -175,11 +180,11 @@ int SnprintfDetour(char* buf, size_t n, const char* fmt, ...) {
             memcpy(buf, tmp, keep);
             buf[keep] = 0;
         }
-        g_fast.fetch_add(1, std::memory_order_relaxed);
+        SaveCounts::Add(0);
     } else {
         r = g_core(*g_options() | kSnprintfOption, buf, n, fmt, nullptr, va);
         if (r < 0) r = -1;
-        g_slow.fetch_add(1, std::memory_order_relaxed);
+        SaveCounts::Add(1);
     }
     va_end(va);
     return r;
@@ -273,8 +278,8 @@ bool Installed() { return g_installed; }
 std::string Stats() {
     if (!g_installed) return "save_fast_format=unavailable";
     char buf[120];
-    snprintf(buf, sizeof buf, "save_fast_format=%s(fast=%llu runtime=%llu)", g_on.load() ? "on" : "off", (unsigned long long)g_fast.load(),
-             (unsigned long long)g_slow.load());
+    snprintf(buf, sizeof buf, "save_fast_format=%s(fast=%llu runtime=%llu)", g_on.load() ? "on" : "off",
+             (unsigned long long)SaveCounts::Sum(0), (unsigned long long)SaveCounts::Sum(1));
     return std::string(buf);
 }
 

@@ -1,4 +1,5 @@
 #include "perf_colony.hpp"
+#include "perf_count.hpp"
 #include "perf_hooks.hpp"
 #include "perf_nodes.hpp"
 #include "perf_shared.hpp"
@@ -108,13 +109,17 @@ thread_local bool t_colony_dirty = false;     // a refresh of the colony's node 
 thread_local int t_pending_count = 0;
 thread_local void* t_pending[kMaxPending];    // pop-group nodes whose refresh was skipped
 
-std::atomic<uint64_t> g_passes{ 0 }, g_batched{ 0 }, g_skipped{ 0 }, g_flushes_held{ 0 }, g_frozen_reads{ 0 };
+std::atomic<uint64_t> g_passes{ 0 }, g_batched{ 0 }, g_flushes_held{ 0 }, g_frozen_reads{ 0 };
+struct ColonyCountTag{};
+perf::ThreadCounter<ColonyCountTag,0> g_skipped;
 std::atomic<uint64_t> g_serial_qpc{ 0 }, g_outside_pass{ 0 };
 
 // The pop-job pass in progress (main thread only; perf_jobs opens it around every UpdatePopJobs pass)
 uintptr_t g_jobs_sites[kJobsSites];
 bool g_jobs_installed = false;
 std::atomic<int> g_jobs_mode{ 0 };
+std::atomic<bool> g_rebuild_profile{ false }, g_calc_active{ false };
+void* g_calc_cc_target=nullptr; void* g_calc_pc_target=nullptr;
 thread_local int t_jobs_depth = 0;
 thread_local int t_jobs_mode = 0;             // the mode the pass started with
 void* g_jobs_pending[kMaxJobsPending];       // the nodes named by the skipped refreshes, first appearance first
@@ -152,6 +157,8 @@ int RebuildContext() {
 }
 
 uint64_t ColonyCalcDetour(void* colony, void* out) {
+    if (!g_rebuild_profile.load(std::memory_order_relaxed))
+        return g_orig_colony_calc(colony, out);
     const int c = RebuildContext();
     const uint64_t t0 = Now();
     const uint64_t r = g_orig_colony_calc(colony, out);
@@ -161,6 +168,8 @@ uint64_t ColonyCalcDetour(void* colony, void* out) {
 }
 
 uint64_t PlanetCalcDetour(void* planet, void* out) {
+    if (!g_rebuild_profile.load(std::memory_order_relaxed))
+        return g_orig_planet_calc(planet, out);
     const int c = RebuildContext();
     if (nodes::Tracing()) nodes::OnPlanetCalc(planet, out);
     const uint64_t t0 = Now();
@@ -448,8 +457,9 @@ bool Install(uintptr_t base) {
     {
         const LPVOID cc = (LPVOID)(base + kRvaColonyCalc), pc = (LPVOID)(base + kRvaPlanetCalc);
         if (MH_CreateHook(cc, (LPVOID)&ColonyCalcDetour, (LPVOID*)&g_orig_colony_calc) == MH_OK &&
-            MH_CreateHook(pc, (LPVOID)&PlanetCalcDetour, (LPVOID*)&g_orig_planet_calc) == MH_OK &&
-            perf::EnableHook(cc) == MH_OK && perf::EnableHook(pc) == MH_OK) {
+            MH_CreateHook(pc, (LPVOID)&PlanetCalcDetour, (LPVOID*)&g_orig_planet_calc) == MH_OK) {
+            g_calc_cc_target=cc; g_calc_pc_target=pc;
+            MH_QueueDisableHook(cc); MH_QueueDisableHook(pc);
             g_calc_installed = true;
             Log("colony: hooked the colony and planet modifier rebuilds (node_rebuilds statistics)");
         } else {
@@ -457,6 +467,16 @@ bool Install(uintptr_t base) {
         }
     }
     return true;
+}
+
+void SetRebuildProfile(bool on) { g_rebuild_profile.store(on, std::memory_order_relaxed); }
+void ApplyDiagnosticHooksAtTick() {
+    if (!g_calc_installed) return;
+    const bool want=g_rebuild_profile.load(std::memory_order_acquire);
+    if (want==g_calc_active.load(std::memory_order_relaxed)) return;
+    if (want) { MH_QueueEnableHook(g_calc_cc_target); MH_QueueEnableHook(g_calc_pc_target); }
+    else { MH_QueueDisableHook(g_calc_cc_target); MH_QueueDisableHook(g_calc_pc_target); }
+    if (MH_ApplyQueued()==MH_OK) g_calc_active.store(want,std::memory_order_release);
 }
 
 void SetMode(int mode) {

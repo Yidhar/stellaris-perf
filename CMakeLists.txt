@@ -37,6 +37,13 @@ add_library(stellaris_perf SHARED
     perf/src/perf_tweaks.cpp
     perf/src/perf_alloc.cpp
     perf/src/perf_combat.cpp
+    perf/src/perf_sim_prefetch.cpp
+    perf/src/prefetch_ship.asm
+    perf/src/prefetch_fleet.asm
+    perf/src/prefetch_collect.asm
+    perf/src/prefetch_post.asm
+    perf/src/prefetch_planet.asm
+    perf/src/prefetch_aura.asm
     perf/src/perf_micro.cpp
     perf/src/perf_colony.cpp
     perf/src/perf_jobs.cpp
@@ -64,6 +71,13 @@ add_library(stellaris_perf SHARED
     perf/src/perf_frame_wait.cpp
     perf/src/perf_gateway.cpp
     perf/src/perf_autodesign.cpp
+    perf/src/species_scratch_fill.cpp
+    perf/src/species_scratch_fill_sites.asm
+    perf/src/modifier_scan_simd.cpp
+    perf/src/modifier_scan_simd_sites.asm
+    perf/src/utility_slot_prefix.cpp
+    perf/src/utility_slot_prefix_sites.asm
+    perf/src/aura_fleet_chunk.cpp
     perf/src/perf_gateway_sites.asm
     perf/src/perf_walk_hints.asm
     perf/src/perf_particles.cpp
@@ -80,6 +94,61 @@ add_library(stellaris_perf SHARED
     perf/src/perf_phase.cpp
 )
 target_include_directories(stellaris_perf PRIVATE perf/include sdk)
+# Derive assembler operands directly from the extracted C++ SDK.
+set(_pf_header "${CMAKE_CURRENT_SOURCE_DIR}/sdk/stellaris_sdk.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_pf_header}")
+file(READ "${_pf_header}" _pf_sdk)
+set(_pf_output "")
+macro(pf_equ target_name field)
+    string(REGEX MATCHALL "inline constexpr [a-zA-Z0-9_:]+ ${field} = 0x[0-9a-fA-F]+" _pf_hits "${_pf_sdk}")
+    list(LENGTH _pf_hits _pf_count)
+    if(NOT _pf_count EQUAL 1)
+        message(FATAL_ERROR "Missing or ambiguous SDK field for prefetch: ${field}")
+    endif()
+    string(REGEX REPLACE ".* = 0x" "" _pf_hex "${_pf_hits}")
+    string(APPEND _pf_output "PF_${target_name} EQU 0${_pf_hex}h\n")
+endmacro()
+pf_equ(CFleet_id CFleet_id)
+pf_equ(CFleet_selectable CFleet_selectable)
+pf_equ(CGameState_ShipArray CGameState_ShipArray)
+pf_equ(CPdxArray_count CPdxArray_count)
+pf_equ(CPdxArray_data CPdxArray_data)
+pf_equ(CShip_fleet fleet)
+pf_equ(CShip_id CShip_id)
+pf_equ(CombatParticipantsPerFleet CombatParticipantsPerFleet)
+pf_equ(Participant_array Participant_array)
+pf_equ(Participant_hashBasis Participant_hashBasis)
+pf_equ(Participant_hashPrime Participant_hashPrime)
+pf_equ(Participant_mask Participant_mask)
+pf_equ(Participant_probe Participant_probe)
+pf_equ(Participant_slots Participant_slots)
+pf_equ(Participant_stride Participant_stride)
+pf_equ(Participant_value Participant_value)
+pf_equ(SimPF_Collect_count SimPF_Collect_count)
+pf_equ(SimPF_Collect_data SimPF_Collect_data)
+pf_equ(SimPF_Fleet_CombatSpan SimPF_Fleet_CombatSpan)
+pf_equ(SimPF_Fleet_Ids SimPF_Fleet_Ids)
+pf_equ(SimPF_Fleet_OrderCount SimPF_Fleet_OrderCount)
+pf_equ(SimPF_Planet_count SimPF_Planet_count)
+pf_equ(SimPF_Planet_data SimPF_Planet_data)
+pf_equ(SimPF_Planet_firstQueueCount SimPF_Planet_firstQueueCount)
+pf_equ(SimPF_Planet_secondQueueCount SimPF_Planet_secondQueueCount)
+pf_equ(SimPF_Post_FleetRefs SimPF_Post_FleetRefs)
+pf_equ(SimPF_Ship_craftCount SimPF_Ship_craftCount)
+pf_equ(SimPF_Ship_idCount SimPF_Ship_idCount)
+pf_equ(SimPF_Ship_ids SimPF_Ship_ids)
+pf_equ(SimPF_Ship_sectionCount SimPF_Ship_sectionCount)
+pf_equ(SimPF_Ship_sections SimPF_Ship_sections)
+pf_equ(TPdxRefDatabase_capacity TPdxRefDatabase_capacity)
+pf_equ(TPdxRefDatabase_slot_object TPdxRefDatabase_slot_object)
+pf_equ(TPdxRefDatabase_slot_size TPdxRefDatabase_slot_size)
+pf_equ(TPdxRefDatabase_slots TPdxRefDatabase_slots)
+pf_equ(TPdxRef_CFleet_pDatabase TPdxRef_CFleet_pDatabase)
+pf_equ(TPdxRef_CShip_pDatabase TPdxRef_CShip_pDatabase)
+pf_equ(TPdxRef_index_mask TPdxRef_index_mask)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/prefetch_layout.inc" CONTENT "${_pf_output}")
+target_include_directories(stellaris_perf PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 target_link_libraries(stellaris_perf PRIVATE minhook d3d11 d3dcompiler dxgi dcomp dwmapi ole32)
 target_compile_definitions(stellaris_perf PRIVATE PERF_VERSION="${PERF_VERSION}" $<$<BOOL:${PERF_TEST_FAULTS}>:PERF_TEST_FAULTS>)
 
@@ -145,7 +214,12 @@ target_include_directories(boids_test PRIVATE perf/include)
 add_executable(short_list_test tests/short_list_test.cpp)
 target_include_directories(short_list_test PRIVATE perf/include)
 
-foreach(target stellaris_perf stellaris_bench tooltip_test design_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test)
+# Real auto-design fitting and candidate hooks, with stand-ins for engine calls.
+add_executable(available_test tests/available_test.cpp)
+target_include_directories(available_test PRIVATE perf/include sdk)
+target_link_libraries(available_test PRIVATE minhook)
+
+foreach(target stellaris_perf stellaris_bench tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

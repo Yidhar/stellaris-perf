@@ -27,6 +27,8 @@ namespace perf::colony {
 // on_pop_purged event reading the cached values sees the pre-pass ones. 0 = off.
 bool Install(uintptr_t base);
 void SetMode(int mode);
+void SetRebuildProfile(bool on);
+void ApplyDiagnosticHooksAtTick();
 // True while a colony's pass runs with the option on: the modifier manager's flush (perf_tweaks's detour of
 // CModifierNodeManager::Update asks) is skipped, its dirty nodes stay for the next flush after the pass.
 bool HoldFlush();

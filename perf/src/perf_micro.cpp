@@ -455,7 +455,10 @@ bool set(P rva,bool enable) {
     auto p=reinterpret_cast<void*>(base+rva);
     return (enable?MH_QueueEnableHook(p):MH_QueueDisableHook(p))==MH_OK;
 }
+#include "perf_target_wake.hpp"
 } // namespace
+
+void SetTargetWake(bool enable) { wake::requested.store(enable,std::memory_order_release); }
 
 void Begin() {
     if(!OnTickThread())return;
@@ -507,11 +510,13 @@ void End() {
     if(ctx.c)ctx.craft.publish(craftTotal);
     ctx.c=ctx.p=0;
     ctx.entered=false;
+    if(wake::ready)wake::Finish();
 }
 
 void Install(P image) {
     base=image;
     const bool parent=fingerprint(sdk::fn::CGameState_MicroUpdate, sdk::rt::CGameState_MicroUpdate_bytes, sdk::rt::CGameState_MicroUpdate_fingerprint);
+    wake::Install(parent);
     craftReady=parent &&
         fingerprint(sdk::fn::Micro_Craft, sdk::rt::Micro_Craft_bytes, sdk::rt::Micro_Craft_fingerprint) &&
         fingerprint(sdk::fn::Micro_GetModifier, sdk::rt::Micro_GetModifier_bytes, sdk::rt::Micro_GetModifier_fingerprint) &&
@@ -572,6 +577,7 @@ std::string Stats(double ms_per_cycle) {
     show("carrier_full_fastpath",craftMode.load(),craftTotal,false);
     s+=" | ";
     show("participant_empty_build",tableMode.load(),tableTotal,true);
+    s+=" | "+wake::Status();
     return s;
 }
 } // namespace perf::micro

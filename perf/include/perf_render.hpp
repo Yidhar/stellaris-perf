@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace perf::render {
 
@@ -18,5 +19,6 @@ void TickEnd();
 bool Installed();
 uint64_t Dropped();
 uint64_t Passed();
+std::string NeedStats();
 
 }  // namespace perf::render

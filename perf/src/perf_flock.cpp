@@ -1294,6 +1294,15 @@ void Apply(int mode, const boids::Params& params) {
         g_on = view::ShareCrafts() && MH_EnableHook((void*)(g_base + sdk::fn::Particle_EntityUpdate)) == MH_OK;
         if (!g_on) Log("craft_display: the hooks could not be enabled"), mode = 0;
     }
+    if (!mode && g_on) {
+        // The next game-thread update runs Release(), gives the engine its
+        // shells back, and transitions g_mode to zero.  Only then is it safe
+        // to remove the detour; stopping it here strands plugin-owned crafts.
+        Drain();
+        if (!g_mode && !view::ExitBatchOn()) view::StopCrafts();
+        if (!g_mode && MH_DisableHook((void*)(g_base + sdk::fn::Particle_EntityUpdate)) == MH_OK) g_on = false;
+        else if (g_mode) Log("craft_display: state was not returned; hook remains installed");
+    }
     g_want.store(mode);   // the game's thread takes it up at its next update
 }
 
@@ -1398,9 +1407,8 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
 void Forget() { Forgotten(); g_checks.clear(); }
 
 void Drain() {   // the game's thread gives everything back at its next frame
-    if (!g_on) return;
     g_want.store(0);
-    for (int i = 0; i < 400 && g_mode; ++i) Sleep(5);
+    for (int i = 0; i < 6000 && g_mode; ++i) Sleep(5);
 }
 
 std::string Stats(double ms_per_cycle) {

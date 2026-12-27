@@ -3,6 +3,7 @@
 #include "perf_engine.hpp"
 #include "perf_input.hpp"
 #include "perf_tweaks.hpp"
+#include "perf_count.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
 
@@ -38,8 +39,9 @@ FnAfford g_orig_afford = nullptr;
 FnCanMove g_orig_can_move = nullptr;
 std::atomic<int> g_upgrade_mode{ 0 }, g_path_mode{ 0 };
 std::atomic<DWORD> g_thread{ 0 };  // the caches belong to the thread that runs the GUI
-std::atomic<uint64_t> g_upgrade_kept{ 0 }, g_upgrade_asked{ 0 }, g_upgrade_mismatches{ 0 }, g_upgrade_cycles{ 0 };
-std::atomic<uint64_t> g_path_kept{ 0 }, g_path_asked{ 0 }, g_path_mismatches{ 0 }, g_path_cycles{ 0 };
+struct GuiCountTag;
+using GuiCounts = perf::ThreadCounts<GuiCountTag, 6>;
+std::atomic<uint64_t> g_upgrade_mismatches{ 0 }, g_path_mismatches{ 0 };
 
 bool OwnThread() {
     const DWORD tid = GetCurrentThreadId();
@@ -78,8 +80,8 @@ bool ReadShips(const void* fleet, uint64_t* ships, int32_t* count) {
 bool AffordTimed(const void* fleet, void* reason) {
     const uint64_t t0 = __rdtsc();
     const bool result = g_orig_afford(fleet, reason);
-    g_upgrade_cycles.fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
-    g_upgrade_asked.fetch_add(1, std::memory_order_relaxed);
+    GuiCounts::Add(1, __rdtsc() - t0); // upgrade cycles
+    GuiCounts::Add(0);                 // upgrade asked
     return result;
 }
 
@@ -103,14 +105,14 @@ bool AffordDetour(const void* fleet, void* reason) {
     if (same && settled && now - e.built < kUpgradeAgeMs) {
         if (mode != 2) {
             if (text) ((FnAssign)(g_base + sdk::fn::CString_Assign))(text, e.reason.data(), e.reason.size());
-            g_upgrade_kept.fetch_add(1, std::memory_order_relaxed);
+            GuiCounts::Add(2);
             return e.result;
         }
         const bool result = AffordTimed(fleet, reason);
         const bool equal = result == e.result && (!text || (text->text.size() == e.reason.size() &&
                                                             memcmp(text->text.data(), e.reason.data(), e.reason.size()) == 0));
         if (equal) {
-            g_upgrade_kept.fetch_add(1, std::memory_order_relaxed);
+            GuiCounts::Add(2);
         } else {
             if (g_upgrade_mismatches.fetch_add(1, std::memory_order_relaxed) < 12) {
                 Log("fleet_upgrade_cache verify: the kept answer (%d, %zu bytes of reason, %llu ms old) is not the engine's (%d, %zu bytes)",
@@ -156,8 +158,8 @@ PathEntry g_path[kPathSlots];
 bool CanMoveTimed(const void* manager, const void* system, void* ai_cache, void* reason) {
     const uint64_t t0 = __rdtsc();
     const bool result = g_orig_can_move(manager, system, ai_cache, reason);
-    g_path_cycles.fetch_add(__rdtsc() - t0, std::memory_order_relaxed);
-    g_path_asked.fetch_add(1, std::memory_order_relaxed);
+    GuiCounts::Add(4, __rdtsc() - t0); // path cycles
+    GuiCounts::Add(3);                 // path asked
     return result;
 }
 
@@ -172,12 +174,12 @@ bool CanMoveDetour(const void* manager, const void* system, void* ai_cache, void
     PathEntry& e = g_path[(((uintptr_t)manager >> 4) ^ ((uintptr_t)system >> 4) * 0x9E3779B1u) % kPathSlots];
     if (e.built && e.manager == manager && e.system == system && e.generation == generation && now - e.built < kPathAgeMs) {
         if (mode != 2) {
-            g_path_kept.fetch_add(1, std::memory_order_relaxed);
+            GuiCounts::Add(5);
             return e.result;
         }
         const bool result = CanMoveTimed(manager, system, ai_cache, reason);
         if (result == e.result) {
-            g_path_kept.fetch_add(1, std::memory_order_relaxed);
+            GuiCounts::Add(5);
         } else {
             if (g_path_mismatches.fetch_add(1, std::memory_order_relaxed) < 12) {
                 Log("cursor_path_cache verify: the kept answer %d (%llu ms old) is not the engine's %d", (int)e.result,
@@ -223,8 +225,8 @@ void SetPathMode(int mode) { g_path_mode.store(g_orig_can_move && mode >= 0 && m
 bool Installed() { return g_installed; }
 
 Counters Read() {
-    return { g_upgrade_kept.load(), g_upgrade_asked.load(), g_upgrade_mismatches.load(), g_upgrade_cycles.load(),
-             g_path_kept.load(), g_path_asked.load(), g_path_mismatches.load(), g_path_cycles.load() };
+    return { GuiCounts::Sum(2), GuiCounts::Sum(0), g_upgrade_mismatches.load(), GuiCounts::Sum(1),
+             GuiCounts::Sum(5), GuiCounts::Sum(3), g_path_mismatches.load(), GuiCounts::Sum(4) };
 }
 
 std::string Stats(double ms_per_cycle) {

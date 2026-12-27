@@ -766,11 +766,28 @@ void AimDetour(Address section, float dt, float rotation, Address graphics) {
         g_frame = frame;
         const Clock clock{g_total.frame};
         if (want != g_mode) {
-            for (auto& s : g_sections) GiveBack(*s, kSwitched);
+            Count sections = 0, turrets = 0;
+            for (auto& s : g_sections) {
+                if (g_mode == 1 && !s->bad) {
+                    ++sections;
+                    for (int i = 0; i < s->n; ++i) if (s->t[i].ours) ++turrets;
+                }
+                GiveBack(*s, kSwitched);
+            }
+            if (sections) Log("turret_store: %llu sections, %llu turrets given back", sections, turrets);
             Sweep(), ForgetTargets(), g_wait.clear();
             g_mode = want;
             g_idle = 0;
-            if (!g_mode) return g_aim(section, dt, rotation, graphics);
+            if (!g_mode) {
+                // Frame normally publishes the gauges, but is skipped on shutdown.
+                if (g_sections.empty()) {
+                    g_total.turrets = 0;
+                    g_total.quiet = 0;
+                    g_total.targets = 0;
+                    g_total.spots = 0;
+                }
+                return g_aim(section, dt, rotation, graphics);
+            }
         }
         Frame(dt);
         g_idle = g_sections.empty() ? g_idle + 1 : 0;
@@ -1023,13 +1040,23 @@ void Apply(int mode, int least) {
         g_on = MH_EnableHook((void*)(g_base + sdk::fn::Turret_Aim)) == MH_OK;
         if (!g_on) Log("turret_store: the hook could not be enabled"), mode = 0;
     }
+    if (!mode && g_on) {
+        // AimDetour performs GiveBack() on the game thread when g_want becomes
+        // zero.  Do not stop the hook before that transition has completed.
+        Drain();
+        if (!g_live.load(std::memory_order_acquire)) {
+            Arm(false);
+            if (MH_DisableHook((void*)(g_base + sdk::fn::Turret_Aim)) == MH_OK) g_on = false;
+            else Log("turret_store: the aim hook could not be disabled");
+        }
+        else if (g_live.load(std::memory_order_relaxed)) Log("turret_store: state was not returned; hook remains installed");
+    }
     g_want.store(mode);   // the game's thread takes it up with the next frame that shows ships
 }
 
 void Drain() {   // the game's thread gives everything back at its next frame
-    if (!g_on) return;
     g_want.store(0);
-    for (int i = 0; i < 400 && g_live.load(std::memory_order_acquire); ++i) Sleep(5);
+    for (int i = 0; i < 6000 && g_live.load(std::memory_order_acquire); ++i) Sleep(5);
 }
 
 std::string Stats(double ms_per_cycle) {

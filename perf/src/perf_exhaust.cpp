@@ -658,6 +658,15 @@ void Apply(int mode, bool possible) {
         g_ready = false;
         return;
     }
+    if (!mode && hooked) {
+        // The game thread's next craft update calls exhaust::Switch(false),
+        // which attaches every proxy flame back to its entity.  Only after
+        // that acknowledgement is it safe to remove the event detour.
+        g_mode.store(0);
+        for (int i = 0; i < 6000 && g_on; ++i) Sleep(5);
+        if (!g_on && MH_DisableHook((void*)(g_base + sdk::fn::Flame_Event)) == MH_OK) hooked = false;
+        else if (g_on) Log("craft_exhaust: flames were not returned; hook remains installed");
+    }
     if (mode) {
         std::lock_guard<std::mutex> l(g_shader_mutex);
         for (auto& [_, p] : g_texts) if (p->state.load() == 2) p->state = 0, g_waiting.push_back(p);   // asked anew

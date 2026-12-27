@@ -51,7 +51,7 @@ python bench\scripts\dllctl.py unload all
 
 ```powershell
 python bench_fm.py --config base:fleet_manager_cache=0 --config fix:fleet_manager_cache=1 --blocks 6 --days 60
-python bench_fm.py --no-fm-check --config off:opinion_cache=0 --config on:opinion_cache=1
+python bench_fm.py --no-fm-check --config off:flag_simd=0 --config on:flag_simd=1
 ```
 
 ## 自动读档（`scripts/game_session.py`）

@@ -27,12 +27,12 @@ namespace perf::trigger {
 // engine). Leaves are called in the engine's order with its short-circuiting, so the results are the same.
 //
 //   0  off
-//   1  on
+//   1  on (profile=1 also collects per-node counts; the normal loop omits them)
 //   2  verify: every tree is also evaluated by the engine alone and the two answers compared (the engine's is used).
 //      Everything is evaluated twice: for testing. The statistics line then also has the mean time of a tree for the
 //      loop and for the engine (they take turns at going first and only the first run of a tree is timed).
 bool Install(uintptr_t base);
-void SetMode(int mode);
+void SetMode(int mode, bool profile);
 bool Installed();
 std::string Stats(double ms_per_cycle);
 

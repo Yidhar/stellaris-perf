@@ -407,18 +407,28 @@ void Install(uintptr_t base) {
 
 void Apply(int mode) {
     if (mode < 0 || mode > 2 || !g_ready) mode = 0;
-    static bool hooked = false;
     if (mode == g_mode.load()) return;
-    if (!hooked) {   // they stay once they are in: the way back needs one more draw
-        hooked = true;
-        for (const Hook& h : kHooks) hooked = MH_QueueEnableHook((void*)(g_base + h.rva)) == MH_OK && hooked;
-        hooked = MH_ApplyQueued() == MH_OK && hooked;
-        if (!hooked) {
-            for (const Hook& h : kHooks) MH_DisableHook((void*)(g_base + h.rva));
-            g_ready = false;
-            Log("craft_trail_batch: a hook could not be switched, left off");
+    if (!mode) {
+        Drain();
+        // A view with no subsequent draw cannot prove that the craft buffers
+        // were restored. Keep the detours installed in their engine-path mode
+        // rather than tearing them down while stale buffers may still exist.
+        if (g_stale.load(std::memory_order_acquire)) {
+            Log("craft_trail_batch: no draw completed; hooks remain installed for safe fallback");
+            g_mode.store(0);
             return;
         }
+    }
+    bool hooked = true;
+    for (const Hook& h : kHooks)
+        hooked = (mode ? MH_QueueEnableHook((void*)(g_base + h.rva))
+                       : MH_QueueDisableHook((void*)(g_base + h.rva))) == MH_OK && hooked;
+    hooked = MH_ApplyQueued() == MH_OK && hooked;
+    if (!hooked) {
+        if (mode) for (const Hook& h : kHooks) MH_DisableHook((void*)(g_base + h.rva));
+        g_ready = false;
+        Log("craft_trail_batch: a hook could not be switched, left off");
+        return;
     }
     g_mode.store(mode);   // the next draw does the rest, on the game's thread
 }

@@ -21,6 +21,7 @@ FrameFn g_orig = nullptr;
 uint8_t* g_target = nullptr;
 std::atomic<bool> g_probe{ false };
 std::atomic<bool> g_cap_all{ false };
+bool g_hooked = false;
 double g_tsc_per_sec = 0;
 uint64_t g_last_tick_end = 0;  // TSC of the last finished tick (main thread)
 
@@ -76,7 +77,7 @@ bool Install(uintptr_t base) {
         g_tsc_per_sec = (double)(t1 - t0) * (double)f.QuadPart / (double)(q1.QuadPart - q0.QuadPart);
     }
     g_target = (uint8_t*)(base + kRvaFrame);
-    if (MH_CreateHook(g_target, (LPVOID)&FrameDetour, (LPVOID*)&g_orig) != MH_OK || perf::EnableHook(g_target) != MH_OK) {
+    if (MH_CreateHook(g_target, (LPVOID)&FrameDetour, (LPVOID*)&g_orig) != MH_OK) {
         Log("ui: could not hook the frame function");
         g_target = nullptr;
         return false;
@@ -85,7 +86,12 @@ bool Install(uintptr_t base) {
     return true;
 }
 
-void SetProbe(bool on) { g_probe.store(on); g_win_start = 0; }
+void SetProbe(bool on) {
+    g_probe.store(on, std::memory_order_release);
+    g_win_start = 0;
+    if (!g_target || g_hooked == on) return;
+    if ((on ? MH_EnableHook(g_target) : MH_DisableHook(g_target)) == MH_OK) g_hooked = on;
+}
 void SetCapAll(bool on) { g_cap_all.store(on); }
 
 bool CapAll() {

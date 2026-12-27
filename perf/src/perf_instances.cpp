@@ -682,6 +682,10 @@ bool WatchPass() {
 void Apply(int mode) {
     if (!g_ready || g_stop || mode < 0 || mode > 2 || fault::On(fault::kLayout)) mode = 0;
     if (mode == g_mode.load()) return;
+    if (!mode && g_hooked) {
+        if (MH_DisableHook((void*)(g_base + sdk::fn::Mesh_Pass)) == MH_OK) g_hooked = false;
+        else Log("mesh_instances: pass hook could not be disabled");
+    }
     static bool trimmed = false;
     if (mode && !trimmed) {
         trimmed = true;

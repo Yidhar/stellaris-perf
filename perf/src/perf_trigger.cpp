@@ -52,6 +52,9 @@ EvalFn g_orig = nullptr;
 const uint8_t* g_profiler = nullptr;   // the script profiler's switch: non-zero = every Evaluate is timed by name
 const void* g_context_return = nullptr;  // where CContextTrigger::Evaluate's call of CTrigger::Evaluate returns to
 bool g_installed = false;
+// Publish the requested mode and the profile flag together. No profile
+// branch or counter stores in the normal evaluator's node loop.
+constexpr int kDetail = 4;
 std::atomic<int> g_mode{ 0 };
 
 enum Count { kRoots, kLeaves, kStructural, kContext, kValidAsked, kPrimed, kInvalid, kWrongScope, kUnknown, kTooltip, kDeep, kCounts };
@@ -101,10 +104,12 @@ inline T At(const void* p, ptrdiff_t off) {
 }
 
 // One tree. `primed`: the caller is CContextTrigger::Evaluate, which found this scope valid right before the call.
+template <bool Detail>
 __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
     Frame st[kDepth];
     int sp = 0;
-    uint32_t n[kCounts] = {};
+    [[maybe_unused]] uint32_t n[kCounts];
+    if constexpr (Detail) memset(n, 0, sizeof n);
     // The scope's IsValid, asked once per tree and scope identity (type, id, local object).
     int valid = -1;
     uint64_t v_type = 0, v_local = 0;
@@ -114,7 +119,7 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
         v_type = At<uint64_t>(scope, sdk::rt::CEventScope_type);
         v_id = At<uint32_t>(scope, sdk::rt::CEventScope_id);
         v_local = At<uint64_t>(scope, sdk::rt::CEventScope_local);
-        n[kPrimed] = 1;
+        if constexpr (Detail) n[kPrimed] = 1;
     }
     void* node = root;
     bool at_root = true;
@@ -125,12 +130,12 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
             void** const vt = *(void***)node;
             const Entry* const e = Lookup(vt);
             if (!e) {  // a class the table does not know: the engine's Evaluate
-                ++n[kUnknown];
+                if constexpr (Detail) ++n[kUnknown];
                 r = (uint8_t)(at_root ? g_orig(node, scope) : ((EvalFn)vt[kSlotEvaluate])(node, scope));
                 goto unwind;
             }
             if ((e->flags & kOwnEval) && !at_root) {  // a scope change: the class's own Evaluate, which starts a new tree
-                ++n[kContext];
+                if constexpr (Detail) ++n[kContext];
                 r = (uint8_t)((EvalFn)vt[kSlotEvaluate])(node, scope);
                 goto unwind;
             }
@@ -141,22 +146,22 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                 if (valid < 0 || type != v_type || id != v_id || local != v_local) {
                     valid = ((ValidFn)(*(void***)scope)[kSlotValid])(scope) != 0;
                     v_type = type, v_id = id, v_local = local;
-                    ++n[kValidAsked];
+                    if constexpr (Detail) ++n[kValidAsked];
                 }
                 if (!valid) {  // IsScopeOk is false without a word for an invalid scope, whatever its type
-                    ++n[kInvalid];
+                    if constexpr (Detail) ++n[kInvalid];
                     r = 0;
                     goto unwind;
                 }
                 if (!(type & e->mask)) {  // a valid scope of the wrong type: the engine's error path decides
-                    ++n[kWrongScope];
+                    if constexpr (Detail) ++n[kWrongScope];
                     r = (uint8_t)g_orig(node, scope);
                     goto unwind;
                 }
             }
             switch (e->kind) {
                 case kLeaf:
-                    ++n[kLeaves];
+                    if constexpr (Detail) ++n[kLeaves];
                     r = ((BodyFn)vt[kSlotBody])(node, scope);
                     goto unwind;
                 case kScripted: {
@@ -167,11 +172,11 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                     }
                     const uint8_t mode = At<uint8_t>(node, sdk::rt::CScriptedTrigger_mode);
                     if (mode == 0 || (mode == 1 && sp == kDepth)) {  // a value compare, or no frame left: the engine's body
-                        ++n[mode == 0 ? kLeaves : kDeep];
+                        if constexpr (Detail) ++n[mode == 0 ? kLeaves : kDeep];
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
                     }
-                    ++n[kStructural];
+                    if constexpr (Detail) ++n[kStructural];
                     if (mode == 1) {  // the inner trigger's answer against the expected yes / no
                         Frame& f = st[sp++];
                         f.kind = kBool;
@@ -183,7 +188,7 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                 }
                 default: {  // AND, OR, NOR, NAND
                     if (e->kind == kAnd && (At<uint8_t>(node, sdk::rt::CTrigger_owns_map) || At<void*>(node, sdk::rt::CTrigger_map))) {
-                        ++n[kTooltip];  // evaluated for a tooltip: the engine's body hands the user-data map to the children
+                        if constexpr (Detail) ++n[kTooltip];  // evaluated for a tooltip: the engine's body hands the user-data map to the children
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
                     }
@@ -193,11 +198,11 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                         goto unwind;
                     }
                     if (sp == kDepth) {
-                        ++n[kDeep];
+                        if constexpr (Detail) ++n[kDeep];
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
                     }
-                    ++n[kStructural];
+                    if constexpr (Detail) ++n[kStructural];
                     Frame& f = st[sp++];
                     f.kids = At<void* const*>(node, kKids);
                     f.n = count;
@@ -251,12 +256,14 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
         }
     }
 done:
-    State& t = t_state;
-    for (int k = 1; k < kCounts; ++k) t.c[k] += n[k];
-    if (++t.c[kRoots] >= 2048) {
-        for (int k = 0; k < kCounts; ++k) {
-            g_counts[k].fetch_add(t.c[k], std::memory_order_relaxed);
-            t.c[k] = 0;
+    if constexpr (Detail) {
+        State& t = t_state;
+        for (int k = 1; k < kCounts; ++k) t.c[k] += n[k];
+        if (++t.c[kRoots] >= 2048) {
+            for (int k = 0; k < kCounts; ++k) {
+                g_counts[k].fetch_add(t.c[k], std::memory_order_relaxed);
+                t.c[k] = 0;
+            }
         }
     }
     return r;
@@ -268,10 +275,11 @@ struct Raise {
     ~Raise() { --v; }
 };
 
+template <bool Detail>
 __declspec(noinline) uint32_t Verify(void* trigger, void* scope, bool primed) {
     State& t = t_state;
     if (t.vanilla) return g_orig(trigger, scope);
-    if (t.depth) return Run(trigger, scope, primed);  // inside a tree under comparison
+    if (t.depth) return Run<Detail>(trigger, scope, primed);  // inside a tree under comparison
     uint8_t fast = 0;
     uint32_t engine = 0;
     const int first = (int)(++t.turn & 1);  // 0: the loop goes first, 1: the engine
@@ -280,7 +288,7 @@ __declspec(noinline) uint32_t Verify(void* trigger, void* scope, bool primed) {
     for (int pass = 0; pass < 2; ++pass) {
         if ((pass ^ first) == 0) {
             Raise r(t.depth);
-            fast = (uint8_t)Run(trigger, scope, primed);
+            fast = (uint8_t)Run<Detail>(trigger, scope, primed);
         } else {
             Raise r(t.vanilla);
             engine = g_orig(trigger, scope);
@@ -311,8 +319,10 @@ uint32_t Detour(void* trigger, void* scope) {
     const int mode = g_mode.load(std::memory_order_relaxed);
     if (mode == 0 || *g_profiler) return g_orig(trigger, scope);
     const bool primed = _ReturnAddress() == g_context_return;
-    if (mode == 1) return Run(trigger, scope, primed);
-    return Verify(trigger, scope, primed);
+    if (mode == 1) return Run<false>(trigger, scope, primed);
+    if (mode == 2) return Verify<false>(trigger, scope, primed);
+    if (mode == (1 | kDetail)) return Run<true>(trigger, scope, primed);
+    return Verify<true>(trigger, scope, primed);
 }
 
 // ---- the class table, read from the vtables
@@ -445,27 +455,34 @@ bool Install(uintptr_t base) {
     return true;
 }
 
-void SetMode(int mode) {
+void SetMode(int mode, bool profile) {
     if (!g_installed) return;
     if (mode < 0 || mode > 2) mode = 0;
-    if (g_mode.exchange(mode) != mode) Log("trigger_eval=%d", mode);
+    const int flags = mode && profile ? mode | kDetail : mode;
+    if (g_mode.exchange(flags) != flags) Log("trigger_eval=%d detail=%d", mode, int((flags & kDetail) != 0));
 }
 
 bool Installed() { return g_installed; }
 
 std::string Stats(double ms_per_cycle) {
     if (!g_installed) return "trigger_eval=unavailable";
-    const int mode = g_mode.load();
-    uint64_t c[kCounts];
-    for (int k = 0; k < kCounts; ++k) c[k] = g_counts[k].load(std::memory_order_relaxed);
+    const int flags = g_mode.load();
+    const int mode = flags & ~kDetail;
     char buf[768];
-    int len = snprintf(buf, sizeof buf,
-                       "trigger_eval=%d(trees=%llu leaves=%llu structural=%llu scope_changes=%llu valid_asked=%llu valid_given=%llu "
-                       "invalid=%llu wrong_scope=%llu unknown=%llu tooltip=%llu deep=%llu",
-                       mode, (unsigned long long)c[kRoots], (unsigned long long)c[kLeaves], (unsigned long long)c[kStructural],
-                       (unsigned long long)c[kContext], (unsigned long long)c[kValidAsked], (unsigned long long)c[kPrimed],
-                       (unsigned long long)c[kInvalid], (unsigned long long)c[kWrongScope], (unsigned long long)c[kUnknown],
-                       (unsigned long long)c[kTooltip], (unsigned long long)c[kDeep]);
+    int len;
+    if (flags & kDetail) {
+        uint64_t c[kCounts];
+        for (int k = 0; k < kCounts; ++k) c[k] = g_counts[k].load(std::memory_order_relaxed);
+        len = snprintf(buf, sizeof buf,
+                           "trigger_eval=%d(trees=%llu leaves=%llu structural=%llu scope_changes=%llu valid_asked=%llu valid_given=%llu "
+                           "invalid=%llu wrong_scope=%llu unknown=%llu tooltip=%llu deep=%llu",
+                           mode, (unsigned long long)c[kRoots], (unsigned long long)c[kLeaves], (unsigned long long)c[kStructural],
+                           (unsigned long long)c[kContext], (unsigned long long)c[kValidAsked], (unsigned long long)c[kPrimed],
+                           (unsigned long long)c[kInvalid], (unsigned long long)c[kWrongScope], (unsigned long long)c[kUnknown],
+                           (unsigned long long)c[kTooltip], (unsigned long long)c[kDeep]);
+    } else {
+        len = snprintf(buf, sizeof buf, "trigger_eval=%d(detail=off", mode);
+    }
     if (mode == 2 || g_verify_checks.load())
         len += snprintf(buf + len, sizeof buf - len, " verified=%llu mismatches=%llu first_run_us loop=%.4f engine=%.4f (%llu / %llu trees)",
                         (unsigned long long)g_verify_checks.load(), (unsigned long long)g_verify_mismatches.load(),

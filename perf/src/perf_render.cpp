@@ -6,6 +6,7 @@
 #include "perf_tweaks.hpp"
 #include "perf_ui.hpp"
 #include "perf_phase.hpp"
+#include "perf_count.hpp"
 #include "MinHook.h"
 #include "stellaris_sdk.hpp"
 
@@ -22,6 +23,7 @@ namespace {
 using RenderFn = void (*)(void*, void*, void*, void*);
 RenderFn g_orig = nullptr;
 uint8_t* g_target = nullptr;
+uintptr_t g_base = 0;
 std::atomic<int> g_fps{ 0 };
 std::atomic<int> g_in_tick{ 0 };
 std::atomic<uint64_t> g_dropped{ 0 }, g_passed{ 0 };
@@ -34,6 +36,9 @@ using NeededFn = bool (*)(const void*, double);
 NeededFn g_needed = nullptr;
 bool g_rate_installed = false;
 std::atomic<int> g_rate{ 0 };
+
+struct RenderNeedCountTag {};
+using RenderNeedCounts = perf::ThreadCounts<RenderNeedCountTag, 4>;
 
 template<class T>
 T Read(const void* from, ptrdiff_t offset = 0) {
@@ -63,9 +68,18 @@ double AdjustMargin(const void* idler, double margin, int rate) {
 }
 
 bool NeededDetour(const void* idler, double margin) {
-    if (frame_wait::enabled.load(std::memory_order_relaxed)) frame_wait::Poll(_ReturnAddress());
+    const bool diagnose = frame_wait::enabled.load(std::memory_order_relaxed);
+    const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (diagnose) frame_wait::Poll((const void*)ret), RenderNeedCounts::Add(0);
     const int rate = galaxy::EffectiveRate(g_rate.load(std::memory_order_relaxed));
-    return g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
+    const bool answer = g_needed(idler, rate ? AdjustMargin(idler, margin, rate) : margin);
+    if (diagnose) {
+        RenderNeedCounts::Add(1, answer ? 1 : 0);
+        const uintptr_t rva = ret - g_base;
+        if (rva == sdk::site::CInGameIdler_RenderInternal_CheckRefresh + 5) RenderNeedCounts::Add(2);
+        else if (rva == sdk::site::CGameState_IsRenderFrameNeeded_CheckRefresh + 5) RenderNeedCounts::Add(3);
+    }
+    return answer;
 }
 
 bool CallsPredicate(const uint8_t* site, const uint8_t* target) {
@@ -161,6 +175,7 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
 }  // namespace
 
 bool Install(uintptr_t base) {
+    g_base = base;
     g_rate_installed = InstallRate(base);  // independent of the optional extra cap
     auto* target = reinterpret_cast<uint8_t*>(base + sdk::fn::CGameState_RenderFrame);
     constexpr uint8_t entry[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x18};
@@ -196,5 +211,13 @@ void TickEnd() { g_in_tick.fetch_sub(1); }
 bool Installed() { return g_target != nullptr; }
 uint64_t Dropped() { return g_dropped.load(); }
 uint64_t Passed() { return g_passed.load(); }
+std::string NeedStats() {
+    if (!frame_wait::enabled.load(std::memory_order_relaxed)) return {};
+    char b[192];
+    snprintf(b, sizeof b, " | IsRenderNeeded asks=%llu due=%llu outer=%llu nested=%llu",
+             (unsigned long long)RenderNeedCounts::Sum(0), (unsigned long long)RenderNeedCounts::Sum(1),
+             (unsigned long long)RenderNeedCounts::Sum(2), (unsigned long long)RenderNeedCounts::Sum(3));
+    return b;
+}
 
 }  // namespace perf::render

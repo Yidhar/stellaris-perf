@@ -54,7 +54,7 @@ standard deviation and frame rate per configuration, and the ABBA paired differe
 
 ```powershell
 python bench\scripts\bench_fm.py --config base:fleet_manager_cache=0 --config fix:fleet_manager_cache=1 --blocks 6 --days 60
-python bench\scripts\bench_fm.py --no-fm-check --config off:opinion_cache=0 --config on:opinion_cache=1
+python bench\scripts\bench_fm.py --no-fm-check --config off:flag_simd=0 --config on:flag_simd=1
 ```
 
 ### Automatic save loading

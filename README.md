@@ -59,10 +59,16 @@ had its own folder) is copied into `config\` once if `config\` has no file when 
 copy is ignored from then on. When the launcher already made `config\stellaris_perf.ini` from the defaults, copy your
 old settings over it by hand.
 
+If you build from this tree and keep an INI from 0.10.1 or earlier, a missing `design_batch` means `1`.
+To disable scripted weight caching, set **both** `ai_weight_cache=0` and `design_batch=0` under `[perf]`.
+
 ## What it optimizes
 
-Every optimization is a hook (or a 5-byte code patch) that is switched by one `config\stellaris_perf.ini` key. Hooks that
-are off pass straight through to the engine.
+The settings in `config\stellaris_perf.ini` control the hooks and code patches. With an option off, its hooks
+are disabled or pass through to the engine. If you turn off `craft_display`, `craft_exhaust`, `craft_trail_batch`
+or `turret_store` during play, the game may need another update or draw to take its objects and buffers back.
+The plugin waits for that handover before disabling the corresponding hooks. If it times out, it leaves them
+installed and logs why.
 
 ### On by default: the answer is the engine's own
 
@@ -82,10 +88,22 @@ are off pass straight through to the engine.
   This phase runs with random numbers disabled and ships are independent of each other, so which thread updates which
   ship cannot change a result (the engine's own chunking already varies with the thread count). `0` restores the
   engine's bytes.
-- **Automatic ship designs** (`design_static`, default `1`). Within a single design, reuse the decoded form of
+- **Automatic ship designs** (`design_static`, default `1`). Within a single fitting, reuse the decoded form of
   simple technology prerequisites, checking live levels each time. Constant AI weights need no modifier walk.
-  Scripted weights, events, random draws and the order of design refreshes are unchanged. Mode `2` checks the
-  specialized answers and returns the engine result.
+  Mode `2` checks the specialized answers and returns the engine result. This setting is independent of `design_batch`.
+- **Repeated weights while fitting a ship** (`design_batch`, default `1`). When several slots accept the same
+  component, the game can score it many times. The plugin reuses scripted weight factors for just one design
+  creation (`Create`, including its normal `Populate`) or one separate refit (`Populate`), both inside and outside
+  the AI update. A two-way table also reuses a component's non-constant weight across slots with the same scope.
+  No answer carries over to the next fitting, even if the engine reuses the same address. Recursive fittings
+  fall back to the engine. The game still creates each design, processes events and draws random numbers in order.
+  `0` disables both kinds of reuse during fitting, even with `ai_weight_cache=1`. `2` checks each hit against
+  the engine and returns the engine's answer (see [Diagnostics](#diagnostics)).
+- **Weapon upgrades after research** (also controlled by `design_batch`). The game can score the same component for
+  many empty weapon slots in a single growth stage. Only the weight is reused, not the choice of weapon.
+  The check and the subsequent upgrade get separate lifetimes. Adding a component invalidates prior answers,
+  even when the array stays at the same address. No answer is shared between designs. Mode 2 rechecks hits
+  against the game and reports them under `components_research`.
 - **Ordinary gateway rows** (`gateway_prune`, default `1`). Country searches check the complete ordered network
   and keep the first full expansion. Later rows are omitted only if they cannot improve any destination, even on
   hop-count ties. Relays, wormholes, other networks and fleet searches keep their normal traversal.
@@ -258,6 +276,7 @@ are off pass straight through to the engine.
   gone, and a block's contents are never assumed to be zero (`operator new` does not promise that either). A block is
   only reused when the heap still reports it large enough. Switching the key off removes the hooks and returns the
   cached blocks to the heap.
+- **Combat target notifications** (`combat_target_wake`). On by default; if disabled at launch, restart to enable. At speed 5 on the tested 15-worker pool, keep two initial signals for joined combat candidate batches. The game still submits all tasks and waits for each one.
 - **Strike craft at capacity** (`carrier_full_fastpath`). Outside combat, the plugin checks the current
   modifiers and skips the update only if both the craft count and launch timer are already at their limits.
 - **Empty combat participant entries** (`participant_empty_build`). When all seven arrays own no storage
@@ -375,8 +394,9 @@ are off pass straight through to the engine.
   so the result does not depend on the order. Measured: no gain, because on a late save the phase *is* the heaviest
   country's update: 78 countries, 16 in flight at once, all per-country updates together 58 ms but one empire's 18 ms
   alone, and that one is taken in the first wave either way (see [`bench/RESULTS.md`](bench/RESULTS.md)). The
-  per-country measurement stays on: the stats line shows the phase against its heaviest country.
-- **Scripted weights memoised within one AI phase** (`ai_weight_cache`). The AI's choices (ship design components,
+  stats line compares the phase with its heaviest country only when `ai_parallel_lpt` or the frame wait
+  diagnostic is active. By default the plugin does not time individual countries.
+- **Scripted weights outside ship fitting** (`ai_weight_cache`, default `1`). The AI's choices (ship design components,
   buildings and districts, techs, resolutions, operations) are scored by scripted weights (`ai_weight`, `weight`,
   `ai_will_do`: a base and modifiers with triggers), all evaluated by `CMeanTimeToHappen::GetRawFactor(weight, out,
   scope)`. One ship design alone evaluates every candidate component's weight for every slot it could go into, twice
@@ -384,18 +404,18 @@ are off pass straight through to the engine.
   the same (weight, scope) pair is evaluated many times in one country's update, and the heaviest empire's update spends
   about a tenth of its time there. During the parallel AI phase the game state does not change (the engine closes
   global state access and forbids random numbers), so a pair whose scope names only game objects by id gives the same
-  factor all phase long. A design that is still being fitted has no id, only an address, and the engine changes it or
-  builds the next one at the same address: such a pair is answered from the table only within one fitting pass, and
-  evaluated by the engine everywhere else. With this on, each thread keeps a table of (weight, scope identity: the
-  self, from, root and prev objects) → factor and answers repeats from it, after comparing the whole identity; scopes
-  with parameters or saved event targets are not cached, and the table is used only inside a country's update of the
-  phase (the player's designer, tooltips and events evaluate as before). **Versions 0.4.0 to 0.10.0 could answer with
+  factor all phase long. The phase cache is used only during a country's AI update, outside ship fitting,
+  and never if any scope slot contains a local object. The engine can change a local object or reuse its address
+  within the phase. During fitting, `design_batch` alone controls reuse, even on AI workers. Both caches are
+  per thread and require the weight and the full identity of all four scope slots (self, from, root and prev:
+  type, id and local address) to match, not just a hash. Neither caches scopes with parameters or saved event
+  targets. **Versions 0.4.0 to 0.10.0 could answer with
   the factor of another object**, because an address counted for the whole phase and two different objects could share
   one key; the AI then sometimes chose other ship components than the game would have. Fixed in 0.10.1: 14.9 million
-  answers compared with the engine's own evaluation on two late saves, no difference. Measured over 120 days
-  of a heavily modded save, the variants alternating daily: the scripted weights of the AI phase take 160 ms of thread
+  answers compared with the engine's own evaluation on two late saves, no difference. In an earlier 120-day test
+  on a heavily modded save, the variants alternating daily, the AI phase's scripted weights took 160 ms of thread
   time a day with the cache and 178 ms without (paired difference 18 ms, 95 % interval 2 to 34); the phase's own length
-  does not change measurably, the work being spread over the worker threads.
+  did not change measurably, the work being spread over the worker threads.
 - **Nested parallel-fors of the AI update run inline** (`ai_nested_inline`, experimental, off). Parts of a country's
   AI update (the economic forecast among them) start a parallel-for of their own from the worker thread that runs the
   country, about 36 per phase on a late save; its tasks go to the scheduler where the other workers are busy with
@@ -563,21 +583,9 @@ are off pass straight through to the engine.
   with it on, the game renders frames in the middle of a tick (smoother UI, slower simulation). `-1` leaves the game's
   setting alone.
 
-### Optional, approximations: per game day caches (off)
+### Older settings files
 
-These memoize an engine computation for one game day. They return a stale value if the underlying state changes
-within that day, so they are not the engine's exact behaviour and are off by default.
-
-- **Opinion cache** (`opinion_cache`): `CCountry::CalcOurOpinionOfOther` without a reason string.
-- **Game rule cache** (`rule_cache`): every scripted game rule (`CScriptedRule::Evaluate`), keyed by the rule and the
-  scope's this / from / root / prev objects. Calls that ask for a reason, and scopes that carry parameters, bypass it.
-  - `1`: cache every rule.
-  - `2`: **adaptive**. Every ~30 s a short learning window sends all rules through the cache; each rule is then judged on
-    what was measured, its expected cost with the cache (hit rate × hit cost + miss rate × miss cost) against the
-    engine's own evaluation cost, and the cache is used only for rules where it is clearly cheaper (switched on below
-    85 % of the evaluation cost, off again above 95 %).
-  - The table is sized to a quarter of one core's L2 cache, read from the CPU at load time, so it stays cache-resident
-    on any processor instead of being tuned to one machine.
+The daily `opinion_cache` and `rule_cache` keys are ignored with a single log notice. The new rule options never carry answers across passes.
 
 ### Experimental (off)
 
@@ -588,8 +596,22 @@ within that day, so they are not the engine's exact behaviour and are off by def
 
 ### Diagnostics
 
+- `design_batch=2` checks every fitting cache hit and, if `ai_weight_cache` is on, every AI phase cache hit.
+  In `logs/stellaris_perf.log`, `checked` counts comparisons, `value_diff` counts different answers and `rng_diff`
+  counts checks during which the global random counter changed. A change does not tell you which call advanced
+  that counter. The log separates `ai_phase`, AI and non-AI creation and refits, and the component table
+  (`components_*`). These checks do not require `design_profile`.
+  With both caches enabled, the ordinary `ai_weight_cache` hit count includes AI fittings; `design_batch`
+  counts non-AI fittings. Neither total includes hits served directly by the component table.
+- Set `design_profile=1` before the DLL loads for detailed design timings. In `logs/design_stats.json`,
+  `design_self` gives milliseconds per stage accumulated across fittings, excluding timed child calls.
+- `ui_probe=1` logs outer frame function (`CGameIdler::Idle`) and tick call rates and mean durations about
+  every 10 seconds. These are calls, not displayed frames or game days. Enable it with `phase_profile=1` to
+  include the outer `frame` phase in the phase report.
 - `frame_wait_profile=1` together with `phase_profile=1` records inserted frames, consecutive refresh polls,
-  blocking joins and per-country AI intervals in `logs/stellaris_perf_waits.csv`. Off by default. This is a
+  blocking joins and per-country AI intervals in `logs/stellaris_perf_waits.csv`. The main log's
+  `IsRenderNeeded` counters show refresh checks (`asks`), positive answers (`due`) and calls from the outer and
+  nested sites. Off by default. This is a
   diagnostic, not a scheduler: a frame between two chunks is not necessarily idle time. The file starts over on
   the first activation in a session and can grow quickly. See [the measurement](bench/RESULTS.md#waiting-and-inserted-frames-stellaris-462).
 
@@ -602,6 +624,8 @@ within that day, so they are not the engine's exact behaviour and are off by def
 - `rule_profile` writes calls and cycles per game rule and per path (engine, bypass, hit, miss) to
   `logs\stellaris_perf_rules.csv` every ~30 s.
 - `scope_profile` times event-target resolution (`CEventTarget::GetScope`, dynamic `name@target` flags, scope copies).
+  The colony and planet modifier rebuild counters (`node_rebuilds_*`) run only with `node_trace` or `phase_profile`.
+  The plugin switches these rebuild and scope hooks at the next simulation tick.
 - `phase_profile` times the engine's phases per game day with rdtsc at their entry points: the tick and its parts (micro
   update, daily, monthly and yearly update, the AI update including the wait for the workers, the autosave), the frames
   drawn inside a tick and between ticks, and the frame function's own GUI update and draw. Every phase gets its exclusive
@@ -625,20 +649,30 @@ clones.
 | Key | Default | Meaning |
 |---|---|---|
 | `frame_smoothing` | `-1` | `-1` leave the game's setting, `0` off, `1` on |
+| `sim_prefetch` | 1 | Serial simulation memory hints. 0 off, 1 on; per-loop distances: 0, 4, 8 or 16 objects. sim_prefetch_ship=8, sim_prefetch_fleet=8, sim_prefetch_collect=16, sim_prefetch_post=8, sim_prefetch_planet=4, sim_prefetch_aura=16, sim_prefetch_ship_deep=1. 1 also hints the validated first ship section; 0 keeps ship-body hints only. |
 | `ship_parallel_chunk` | `16` | ships per chunk of the per-ship parallel update (`0` = the engine's `ships / tasks / 3`); the old key `fleet_parallel_grain1` is still read (`1` = this default, `0` = off) |
 | `gateway_index` | `1` | Search-local gateway membership checks: `0` native, `1` indexed, `2` verify both paths |
 | `gateway_profile` | `0` | `1` kernel timing histograms, `2` also log border queries (large diagnostic files) |
 | `border_sources` | `1` | Border search prefixes: `0` native, `1` reuse finalized nodes, `2` verify. Timings via `gateway_profile=1` |
 | `gateway_prune` | `1` | Ordinary gateway rows: `0` native, `1` prune dominated rows, `2` verify paths and cache writes |
 | `design_static` | `1` | Static design predicates: `0` native, `1` specialize, `2` verify and return native |
+| `sensor_storm_once` | `1` | Share the known solar-storm check per system within one daily sensor pass. Other scripts use the engine. Set before launch: `0` off, `2` verify and return engine answers |
+| `market_rule_once` | `1` | Reuse a country's market eligibility within one component candidate scan, never the resource, price or trade. Changed inputs take the native path. Set before launch: `0` off, `2` verify and return engine answers |
+| `species_scratch_fill` | `1` | Clear only the new suffix of a private species array. 0 = native, 1 = on, 2 = verify (native results). |
+| `modifier_scan_simd` | `1` | Vectorize the two first-match modifier ID searches after a head miss. 0 = native, 1 = on, 2 = verify (native results). |
+| `utility_slot_prefix` | `1` | Reuse the ordered static utility-slot prefix within a fit on tables with at least 2,048 entries. 0 = native, 1 = on, 2 = verify (native results). |
+| `aura_fleet_chunk` | `1` | Cap only the fleet aura chunk at 32. Ship chunks are unchanged. 0 = native, 1 = on, 2 = verify (native results). |
+| `design_batch` | `1` | Weights within one fitting (AI or not): `0` off, `1` reuse, `2` verify all hits including the enabled AI phase cache and return engine answers |
+| `design_available` | 1 | Component build checks within one AI fitting only. 0 off, 1 reuse, 2 compare and return the engine result. Not default designs, slot checks, or power. |
 | `design_profile` | `0` | Set `1` before loading the DLL for intrusive design timings in `logs/design_stats.json` |
-| `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed) |
+| `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed); node counts require `profile=1` |
 | `fleet_daily_dead_code` | `1` | the fleets' daily update without an array nobody reads and a leader lookup whose result is dropped |
 | `ship_combat_only` | `0` | experimental: the per-ship update for the fighting ships alone; `2` verify, `3` / `4` measurements; measured no gain over `ship_parallel_chunk` |
 | `ship_combat_only_max` | `16` | with `ship_combat_only`: up to this many fighting ships run on the main thread, more through the engine's parallel-for |
 | `alloc_cache` | `1` | large-block recycler for the engine's `operator new` / `free` |
 | `alloc_cache_mb` | `8` | most memory each thread keeps cached (MB, `0` = off) |
 | `combat_no_copy` | `1` | share the combat participants table's object instead of copying it per ship |
+| `combat_target_wake` | `1` | Fewer initial signals for immediately joined combat target selection (speed 5, 15 workers); 0 = off, 1 = on. A restart is required if disabled at launch. |
 | `carrier_full_fastpath` | `1` | skip non-combat strike craft updates at both current limits; 0 engine, 1 fast, 2 verify and use engine results |
 | `participant_empty_build` | `1` | construct empty combat participant entries in vacant home slots; 0 engine, 1 fast, 2 verify and use engine results |
 | `colony_monthly_batch` | `2` | colony monthly pass: `1` forced refreshes once at the end, flush held; `2` also the colony's node frozen during its pass |
@@ -649,7 +683,7 @@ clones.
 | `modifier_cascade_gate` | `2` | the country's and the relay network node's invalidations rebuild the node at once and invalidate its children only when its content changed: `2` every invalidation, `1` main-thread ones only, `3` count only, `0` the engine's cascades |
 | `node_trace` | `0` | measurement: the modifier graph's work by source per 30 game days (invalidations by call site and cascade root, rebuilds by category and context, the flush), written to the log |
 | `ai_parallel_lpt` | `0` | experimental: daily AI update with the countries processed heaviest first; measured no gain |
-| `ai_weight_cache` | `1` | scripted weight factors memoised per (weight, scope) within one daily AI phase, or one fitting pass for a design that has no id yet |
+| `ai_weight_cache` | `1` | Scripted weights within one daily AI phase, outside fitting and without local objects: `0` off, `1` on. Fitting uses `design_batch` instead |
 | `ai_nested_inline` | `0` | experimental: a parallel-for started inside a country's AI update runs on that thread; measured within noise |
 | `save_fast_format` | `1` | the numbers of a save file formatted by plain integer code instead of the runtime's printf (same text) |
 | `save_fast_writer` | `1` | the text of a save file put into the memory file without the engine's per-token temporaries, virtual size query, append and runtime memcpy (same bytes) |
@@ -687,11 +721,10 @@ clones.
 | `tooltip_cache_ms` | `250` | the longest a tooltip is kept, in ms of real time |
 | `flag_simd` | `1` | `0` engine scan, `1` SSE2 scan, `2` verify |
 | `flag_expiry_skip` | `1` | skip daily expiry on containers without timed flags |
-| `opinion_cache` | `0` | per-game-day opinion cache |
-| `rule_cache` | `0` | `0` off, `1` every rule, `2` adaptive |
 | `modifier_flush` | `0` | `0` engine, `1` serial fast path, `2` verify, `3` control |
 | `modifier_flush_max` | `32` | largest dirty set that takes the serial path |
 | `profile`, `rule_profile`, `scope_profile`, `phase_profile` | `0` | diagnostics |
+| `ui_probe` | `0` | `1` log outer frame function and tick timings; with `phase_profile` also time the `frame` phase |
 | `frame_wait_profile` | `0` | frame-site and wait timeline; requires `phase_profile=1` |
 
 ## How it is built to be safe
@@ -712,9 +745,8 @@ multiplayer-specific code in it, and a game where only some players have the plu
 
 What the plugin has to guarantee is that two clients that both run it compute the same results. Every optimization that
 is on by default returns the engine's own answer (or an answer that does not depend on which thread or in which order it
-was computed), so the simulation stays identical. The per-day caches (`opinion_cache`, `rule_cache`) and the modifier
-fast path (`modifier_flush`) are off because their results can depend on which worker thread filled a cache first; they
-stay out until that is redesigned. A settings file that differs between players changes the plugin's behaviour on one
+was computed), so the simulation stays identical. The experimental modifier fast path (`modifier_flush`) remains off by default.
+A settings file that differs between players changes the plugin's behaviour on one
 client only, so keep the files the same.
 
 ## Building

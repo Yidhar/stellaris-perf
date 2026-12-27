@@ -13,6 +13,7 @@
 // event Local\stellaris_perf_unload_<pid> instead (bench/scripts/dllctl.py unload perf): the worker removes the
 // hooks, waits for in-flight calls to drain and unloads the DLL itself.
 #include "perf_autodesign.hpp"
+#include "perf_micro.hpp"
 #include "perf_fault.hpp"
 #include "perf_galaxy.hpp"
 #include "perf_tweaks.hpp"
@@ -94,8 +95,21 @@ perf::Settings ReadIni(const std::wstring& path) {
     perf::Settings s;
     const wchar_t* p = path.c_str();
     s.frame_smoothing = GetPrivateProfileIntW(L"perf", L"frame_smoothing", -1, p);
-    s.opinion_cache = GetPrivateProfileIntW(L"perf", L"opinion_cache", 0, p) != 0;
-    s.rule_cache = GetPrivateProfileIntW(L"perf", L"rule_cache", 0, p);
+    // The loader reads twice on startup. Even old files with explicit zeros get just one notice.
+    static bool warned = false;
+    const auto legacy = [p](const wchar_t* key) {
+        wchar_t value[2]{};
+        GetPrivateProfileStringW(L"perf", key, L"\x1f", value, 2, p);
+        return value[0] != L'\x1f';
+    };
+    if (!warned && (legacy(L"opinion_cache") || legacy(L"rule_cache"))) {
+        perf::Log("settings: opinion_cache and rule_cache retired; legacy keys ignored");
+        warned = true;
+    }
+    s.opinion_cache = false;
+    s.rule_cache = 0;
+    s.sensor_storm_once = GetPrivateProfileIntW(L"perf", L"sensor_storm_once", 1, p);
+    if (s.sensor_storm_once < 0 || s.sensor_storm_once > 2) s.sensor_storm_once = 0;
     s.fleet_manager_cache = GetPrivateProfileIntW(L"perf", L"fleet_manager_cache", 1, p) != 0;
     s.fleet_manager_reinforce_ms = GetPrivateProfileIntW(L"perf", L"fleet_manager_reinforce_ms", 1000, p);
     s.ui_power_cache = GetPrivateProfileIntW(L"perf", L"ui_power_cache", 1, p) != 0;
@@ -115,6 +129,14 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.rule_profile = GetPrivateProfileIntW(L"perf", L"rule_profile", 0, p) != 0;
     s.modifier_flush = GetPrivateProfileIntW(L"perf", L"modifier_flush", 0, p);
     // fleet_parallel_grain1 is this setting's old name (0 or 1)
+    s.sim_prefetch = GetPrivateProfileIntW(L"perf", L"sim_prefetch", 1, p);
+    s.sim_prefetch_ship = GetPrivateProfileIntW(L"perf", L"sim_prefetch_ship", 8, p);
+    s.sim_prefetch_fleet = GetPrivateProfileIntW(L"perf", L"sim_prefetch_fleet", 8, p);
+    s.sim_prefetch_collect = GetPrivateProfileIntW(L"perf", L"sim_prefetch_collect", 16, p);
+    s.sim_prefetch_post = GetPrivateProfileIntW(L"perf", L"sim_prefetch_post", 8, p);
+    s.sim_prefetch_planet = GetPrivateProfileIntW(L"perf", L"sim_prefetch_planet", 4, p);
+    s.sim_prefetch_aura = GetPrivateProfileIntW(L"perf", L"sim_prefetch_aura", 16, p);
+    s.sim_prefetch_ship_deep = GetPrivateProfileIntW(L"perf", L"sim_prefetch_ship_deep", 1, p);
     s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"ship_parallel_chunk", -1, p);
     if (s.ship_parallel_chunk < 0) s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"fleet_parallel_grain1", 1, p) != 0 ? 16 : 0;
     s.fleet_daily_dead_code = GetPrivateProfileIntW(L"perf", L"fleet_daily_dead_code", 1, p) != 0;
@@ -123,6 +145,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.alloc_cache = GetPrivateProfileIntW(L"perf", L"alloc_cache", 1, p) != 0;
     s.alloc_cache_mb = GetPrivateProfileIntW(L"perf", L"alloc_cache_mb", 8, p);
     s.combat_no_copy = GetPrivateProfileIntW(L"perf", L"combat_no_copy", 1, p) != 0;
+    s.combat_target_wake = GetPrivateProfileIntW(L"perf", L"combat_target_wake", 1, p) == 1;
     s.carrier_full_fastpath = GetPrivateProfileIntW(L"perf", L"carrier_full_fastpath", 1, p);
     s.participant_empty_build = GetPrivateProfileIntW(L"perf", L"participant_empty_build", 1, p);
     s.colony_monthly_batch = GetPrivateProfileIntW(L"perf", L"colony_monthly_batch", 2, p);
@@ -141,6 +164,13 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.border_sources = GetPrivateProfileIntW(L"perf", L"border_sources", 1, p);
     s.design_static = GetPrivateProfileIntW(L"perf", L"design_static", 1, p);
     s.design_profile = GetPrivateProfileIntW(L"perf", L"design_profile", 0, p);
+    s.design_batch = GetPrivateProfileIntW(L"perf", L"design_batch", 1, p);
+    s.market_rule_once = GetPrivateProfileIntW(L"perf", L"market_rule_once", 1, p);
+    s.species_scratch_fill = GetPrivateProfileIntW(L"perf", L"species_scratch_fill", 1, p);
+    s.modifier_scan_simd = GetPrivateProfileIntW(L"perf", L"modifier_scan_simd", 1, p);
+    s.utility_slot_prefix = GetPrivateProfileIntW(L"perf", L"utility_slot_prefix", 1, p);
+    s.aura_fleet_chunk = GetPrivateProfileIntW(L"perf", L"aura_fleet_chunk", 1, p);
+    s.design_available = GetPrivateProfileIntW(L"perf", L"design_available", 1, p);
     s.gateway_prune = GetPrivateProfileIntW(L"perf", L"gateway_prune", 1, p);
     s.ship_combat_only = GetPrivateProfileIntW(L"perf", L"ship_combat_only", 0, p);
     s.ship_combat_only_max = GetPrivateProfileIntW(L"perf", L"ship_combat_only_max", 16, p);
@@ -215,7 +245,10 @@ DWORD WINAPI Worker(LPVOID) {
     {
         // the game-start patches act while the other hooks are still being placed (seconds): their modes first
         const perf::Settings early = dir.empty() ? perf::Settings{} : ReadIni(dir + L"\\config\\stellaris_perf.ini");
-        perf::autodesign::Apply(early.design_static,early.design_profile);
+        perf::PrepareSensorStorm(early.sensor_storm_once);
+        perf::micro::SetTargetWake(early.combat_target_wake);
+        perf::autodesign::Apply(early.design_static,early.design_profile,early.design_batch,early.design_available);
+        perf::autodesign::SetMarket(early.market_rule_once);
         perf::startup::SetModes(early.startup_log_linear, early.startup_file_cache, early.startup_lookup_hash,
                                 early.startup_script_reader);
     }

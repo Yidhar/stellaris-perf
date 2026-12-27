@@ -555,6 +555,36 @@ day there.
 the main thread (28,000 calls a day). `CModifierNodeManager::CollectInvalid` and the AI's fleet sort by distance: not
 among the first forty functions of the worker threads, no samples on the main thread.
 
+## The simulation options new in 0.10.2 (Stellaris 4.6.2)
+
+`sim_prefetch`, `market_rule_once`, `sensor_storm_once`, `species_scratch_fill`, `modifier_scan_simd`,
+`utility_slot_prefix`, `aura_fleet_chunk`, `design_batch` and `design_available` switched off and on together, three
+nine-day pieces a month in the order off/on/off, then on/off/on, for twelve months of one session. Galaxy map, speed 5,
+the default settings otherwise. Days around the first of a month are left out; the interval is over six two-month blocks.
+
+| ms per game day | off | on | saved, 95 % interval | shown frames/s off / on |
+|---|---:|---:|---:|---:|
+| `b46_2350`, no mods | 223.6 | 208.1 | 15.6 [4.2, 26.9], 7 % | 59.6 / 59.6 |
+| `heavy46_2280`, 14 mods | 811.5 | 583.0 | 228.4 [192.3, 264.5], 28 % | 59.9 / 59.8 |
+
+The longest main-loop frame of the heavy save outside the first of a month went from 2,278 to 958 ms. Released 0.10.1 in
+sessions of its own, over the same dates: 228.8 and 871.1 ms.
+
+`combat_target_wake` alone, twelve months of the heavy save: 552.4 off, 545.7 on, saved 6.7 [-17.1, 30.5], which a whole
+day cannot resolve. Timed directly it saves 0.5 (`b46_2350`) to 1.3 ms a day (`heavy46_2280`).
+
+Every option that has a check mode ran in it for 40 days (`b46_2350`) and 36 days (`heavy46_2280`): no difference. Three
+saves of one paused moment with the options on, off and on again were identical byte for byte, on both saves.
+
+Big battles with the same options off and on in turn: 100 ships with 53,200 turrets 14.5 and 14.3 frames/s, a strike
+craft battle (`stress46_h`) 11.5 and 11.9; longest frames alike. `turret_store` switched off and on twice while the
+turrets fired: no fault.
+
+One stop is still there: on the first of some month the heavy save halts for several seconds (7.5 s in the session above,
+17 s with 0.10.1).
+
+Data: [`simulation-0.10.2`](data/simulation-0.10.2).
+
 ## Tried, no measurable effect (not shipped)
 
 | Idea | Save | Wall time | Process CPU |

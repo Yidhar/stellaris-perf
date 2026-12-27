@@ -31,21 +31,19 @@ bool BuildScopeKey(const void* scope, ScopeKey* key);
 void* RegisterTable(size_t bytes);
 // The caches' generation: it moves when the game date changes (checked after every tick) and when a setting changes.
 uint64_t Generation();
+void PrepareSensorStorm(int mode);
 
 // Runtime performance tweaks (config\stellaris_perf.ini of the plugin folder):
 //  * frame_smoothing: the engine global g_bFrameSmoothing (the `smooth` console command). When on,
 //    the game renders frames in the middle of a tick (smoother UI, a slower simulation).
-//  * opinion_cache: memoizes CCountry::CalcOurOpinionOfOther(other, reason = nullptr) per game day.
-//  * rule_cache: memoizes CScriptedRule::Evaluate(scope, reason = nullptr) per game day (every scripted
-//    CGameRules::* rule), keyed by the rule and the scope's this/from/root/prev objects.
-// Caches are direct-mapped thread_local tables (the engine calls both from worker threads). An entry
-// is valid for one generation; the generation moves when the game date changes (checked after every
-// CGameState::HandleTurnTick) and when a setting changes.
+//  * sensor_storm_once and market_rule_once: exact checks within one joined
+//    sensor pass and one component candidate scan respectively.
 struct Settings {
     int frame_smoothing = -1;  // -1 = leave the game's setting alone, 0 = off, 1 = on
+    // Reserved for old stats readers. Legacy daily tables are never enabled from the ini.
     bool opinion_cache = false;
-    // 0 = off, 1 = every rule, 2 = adaptive (only rules measured to gain; see perf_tweaks.cpp)
     int rule_cache = 0;
+    int sensor_storm_once = 1;  // 0 native, 1 reuse, 2 verify with native answers
     // Fleet manager window: caches CFleet::CalcMilitaryPower inside CFleetManagerView::Update for at
     // most one real-time second and one game day (the template list recomputes every ship's stats
     // each frame otherwise).
@@ -111,6 +109,14 @@ struct Settings {
     // battle is not one thread's chunk while the others idle; 0 = the engine's (a 5-byte code patch,
     // restored when 0)
     int ship_parallel_chunk = 16;
+    int sim_prefetch = 1;
+    int sim_prefetch_ship = 8;
+    int sim_prefetch_fleet = 8;
+    int sim_prefetch_collect = 16;
+    int sim_prefetch_post = 8;
+    int sim_prefetch_planet = 4;
+    int sim_prefetch_aura = 16;
+    int sim_prefetch_ship_deep = 1;
     // Fleet daily update: an array nobody reads is not filled and a leader lookup whose result is
     // dropped is not made (two one-byte code patches, restored when off)
     bool fleet_daily_dead_code = true;
@@ -121,6 +127,7 @@ struct Settings {
     // Parallel ship update: pass the combat participants table's own SCombatParticipants to CShip::MicroUpdateParallel
     // instead of a deep copy per ship (perf_combat.hpp)
     bool combat_no_copy = true;
+    bool combat_target_wake = true;
     int carrier_full_fastpath = 1;
     int participant_empty_build = 1;
     // Colony monthly pass: 1 = the forced modifier refreshes done once at the end of the pass and the manager's flush
@@ -168,6 +175,14 @@ struct Settings {
     int border_sources = 1;  // 0 native, 1 share settled prefixes in a border pair, 2 verify
     int design_static = 1;
     int design_profile = 0;
+    // Component and factor caches per top-level Create or separate Populate, including AI. 0 off, 1 on, 2 verify.
+    int design_batch = 1;
+    int market_rule_once = 1;  // only a proven country predicate inside one Candidates pass
+    int species_scratch_fill = 1;
+    int modifier_scan_simd = 1;
+    int utility_slot_prefix = 1;
+    int aura_fleet_chunk = 1;
+    int design_available = 1;  // AI fittings only. 2 compares every hit with the original, 0 disables.
     int gateway_prune = 1;
     // Micro update: on ticks with few fighting ships the per-ship step runs for those ships alone on the main thread,
     // with the random numbers the engine's batch would have given them, instead of a parallel-for over every ship of

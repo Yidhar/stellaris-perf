@@ -8,6 +8,7 @@
 #include "perf_hooks.hpp"
 #include "perf_startup.hpp"
 #include "perf_shared.hpp"
+#include "perf_sim_prefetch.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
@@ -46,6 +47,7 @@ struct DayRec {
 
 std::atomic<bool> g_on{ false };
 std::atomic<bool> g_installed{ false };
+bool g_target_hooked[kCount]{};
 bool g_ship_clock, g_tree_clock;
 std::atomic<uint64_t> g_tree_cycles{0}, g_tree_roots{0};
 double g_tsc_per_sec = 0;
@@ -200,6 +202,7 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     if constexpr (P >= kMicro && P <= kAi) prior_stage = gateway::SetStage(P);
     if constexpr (P == kMicro) micro::Begin();
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
+    if constexpr (P == kGui2) sim_prefetch::Idle();
     const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
     if constexpr (P == kApp) startup::OnAppUpdate(), instances::OnAppUpdate(exhaust::Asked());  // the game start is over (perf_startup.hpp)
     SharedStats* shared = nullptr;
@@ -292,6 +295,10 @@ void ToggleClock(bool ready, uintptr_t rva, bool on) {
     const auto rc = on ? MH_EnableHook(p) : MH_DisableHook(p);
     if (rc != MH_OK) Log("phase: cannot switch inserted frame timer at 0x%llX (%d)", (unsigned long long)rva, (int)rc);
 }
+bool KeepWithoutProfile(Phase p) {
+    return p == kTick || p == kMicro || p == kDaily || p == kMonthly || p == kYearly || p == kAi || p == kGui ||
+           p == kGui2 || p == kApp;
+}
 const Target kTargets[] = {
     { kMicro, sdk::fn::CGameState_MicroUpdate, "CGameState::MicroUpdate", (void*)&Detour<kMicro> },
     { kDaily, sdk::fn::CGameState_DailyUpdate, "CGameState::DailyUpdate", (void*)&Detour<kDaily> },
@@ -369,11 +376,13 @@ bool Install(uintptr_t base) {
             Log("phase: %s at RVA 0x%llX is not a function start; not timed", t.name, (unsigned long long)t.rva);
             continue;
         }
-        if (MH_CreateHook(p, t.detour, (LPVOID*)&g_orig[t.phase]) != MH_OK || perf::EnableHook(p) != MH_OK) {
+        if (MH_CreateHook(p, t.detour, (LPVOID*)&g_orig[t.phase]) != MH_OK ||
+            (KeepWithoutProfile(t.phase) && perf::EnableHook(p) != MH_OK)) {
             Log("phase: could not hook %s; not timed", t.name);
             g_orig[t.phase] = nullptr;
             continue;
         }
+        g_target_hooked[t.phase] = true;
         ++hooked;
     }
     g_ship_shared = view::ShareShips(&ShipUpdate, &g_ship_update);
@@ -398,6 +407,12 @@ void SetEnabled(bool on) {
     if (g_ship_shared) view::ShipsTimer(on);
     ToggleClock(g_ship_clock, sdk::fn::CShipGraphicsManager_Update, on);
     ToggleClock(g_tree_clock, sdk::fn::CGuiGraphics_Render2dTree, on);
+    for (const Target& t : kTargets) {
+        if ((t.phase != kSave && t.phase != kDraw) || !g_target_hooked[t.phase]) continue;
+        void* p = (void*)(g_base + t.rva);
+        if ((on ? MH_EnableHook(p) : MH_DisableHook(p)) != MH_OK)
+            Log("phase: cannot switch profile hook %s", t.name);
+    }
     if (on) g_ndays.store(0);  // a fresh table; the main thread resets its accumulators on its next tick
     g_started = false;
     g_on.store(on);
@@ -447,8 +462,7 @@ void SetExtra(const char* spec) {
             e.hooked = false;
             if (!IsFunctionStart(rva)) {
                 Log("phase_extra: 0x%llX is not the start of a function of the exe; ignored", (unsigned long long)rva);
-            } else if (MH_CreateHook((LPVOID)(g_base + rva), kExtraDetours[n], (LPVOID*)&g_orig[kCount + n]) != MH_OK ||
-                       MH_EnableHook((LPVOID)(g_base + rva)) != MH_OK) {
+            } else if (MH_CreateHook((LPVOID)(g_base + rva), kExtraDetours[n], (LPVOID*)&g_orig[kCount + n]) != MH_OK) {
                 Log("phase_extra: could not hook 0x%llX (already hooked by another option?); ignored", (unsigned long long)rva);
                 g_orig[kCount + n] = nullptr;
             } else {
@@ -463,7 +477,15 @@ void SetExtra(const char* spec) {
         if (slot < kExtra) wanted[slot] = g_extra[slot].hooked;
     }
     const int n = g_nextra.load();
-    for (int i = 0; i < n; ++i) g_extra[i].active.store(wanted[i]);
+    for (int i = 0; i < n; ++i) {
+        if (g_extra[i].hooked && wanted[i] != g_extra[i].active.load(std::memory_order_relaxed)) {
+            void* p = (void*)(g_base + g_extra[i].rva);
+            if (wanted[i]) MH_QueueEnableHook(p);
+            else MH_QueueDisableHook(p);
+        }
+        g_extra[i].active.store(wanted[i]);
+    }
+    MH_ApplyQueued();
 }
 
 void SetCallers(const char* spec) {

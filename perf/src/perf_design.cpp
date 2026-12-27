@@ -3,6 +3,7 @@
 #include "perf_input.hpp"
 #include "perf_phase.hpp"
 #include "perf_tweaks.hpp"
+#include "perf_count.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
 
@@ -43,9 +44,18 @@ FnResource g_orig_resource = nullptr;
 bool g_cache_hooked = false, g_once_hooked = false;
 std::atomic<int> g_cache_mode{ 0 }, g_once_mode{ 0 };
 std::atomic<DWORD> g_thread{ 0 };  // the caches belong to the thread that runs the GUI
-std::atomic<uint64_t> g_latest_kept{ 0 }, g_latest_asked{ 0 }, g_latest_mismatches{ 0 }, g_latest_cycles{ 0 };
-std::atomic<uint64_t> g_value_kept{ 0 }, g_value_asked{ 0 }, g_value_mismatches{ 0 }, g_value_cycles{ 0 };
-std::atomic<uint64_t> g_once_kept{ 0 }, g_once_computed{ 0 }, g_once_mismatches{ 0 };
+struct DesignCountTag{};
+perf::ThreadCounter<DesignCountTag,0> g_latest_kept;
+perf::ThreadCounter<DesignCountTag,1> g_latest_asked;
+perf::ThreadCounter<DesignCountTag,2> g_latest_mismatches;
+perf::ThreadCounter<DesignCountTag,3> g_latest_cycles;
+perf::ThreadCounter<DesignCountTag,4> g_value_kept;
+perf::ThreadCounter<DesignCountTag,5> g_value_asked;
+perf::ThreadCounter<DesignCountTag,6> g_value_mismatches;
+perf::ThreadCounter<DesignCountTag,7> g_value_cycles;
+perf::ThreadCounter<DesignCountTag,8> g_once_kept;
+perf::ThreadCounter<DesignCountTag,9> g_once_computed;
+perf::ThreadCounter<DesignCountTag,10> g_once_mismatches;
 
 bool OwnThread() {
     const DWORD tid = GetCurrentThreadId();

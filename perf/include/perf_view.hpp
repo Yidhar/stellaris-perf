@@ -16,6 +16,8 @@ namespace perf::view {
 void Install(uintptr_t base);
 void Apply(int exit_batch);
 bool ShareCrafts();   // the strike craft update goes through perf_flock from now on, whatever exit_batch is
+bool ExitBatchOn();   // shared craft hooks must remain while system_exit_batch owns view teardown
+void StopCrafts();
 void Drain();  // before the hooks go: no removal may be pending
 std::string Stats(double ms_per_cycle);
 
