@@ -383,14 +383,19 @@ are off pass straight through to the engine.
   (`AddSectionComponentsToShipDesign` runs the weapon and utility passes twice per growth stage, then upgrades), so
   the same (weight, scope) pair is evaluated many times in one country's update, and the heaviest empire's update spends
   about a tenth of its time there. During the parallel AI phase the game state does not change (the engine closes
-  global state access and forbids random numbers), so the pair gives the same factor all phase long. With this on,
-  each thread keeps a table of (weight, scope identity: the self, from, root and prev objects) → factor for the phase
-  in progress and answers repeats from it; scopes with parameters or saved event targets are not cached, and the
-  table is used only inside a country's update of the phase (the player's designer, tooltips and events evaluate as
-  before). Same results. Measured on a late save (36 months, the setting alternating monthly): 90.6 % of the 2,600
-  weight evaluations a phase makes are repeats, and the daily AI phase goes from 15.5 to 15.4 ms (medians 13.5 /
-  13.2, 90th percentile 28.7 / 27.0): small, because the repeats are few; the component choosers' own loops cost more
-  than the weights (see [`bench/RESULTS.md`](bench/RESULTS.md)).
+  global state access and forbids random numbers), so a pair whose scope names only game objects by id gives the same
+  factor all phase long. A design that is still being fitted has no id, only an address, and the engine changes it or
+  builds the next one at the same address: such a pair is answered from the table only within one fitting pass, and
+  evaluated by the engine everywhere else. With this on, each thread keeps a table of (weight, scope identity: the
+  self, from, root and prev objects) → factor and answers repeats from it, after comparing the whole identity; scopes
+  with parameters or saved event targets are not cached, and the table is used only inside a country's update of the
+  phase (the player's designer, tooltips and events evaluate as before). **Versions 0.4.0 to 0.10.0 could answer with
+  the factor of another object**, because an address counted for the whole phase and two different objects could share
+  one key; the AI then sometimes chose other ship components than the game would have. Fixed in 0.10.1: 14.9 million
+  answers compared with the engine's own evaluation on two late saves, no difference. Measured over 120 days
+  of a heavily modded save, the variants alternating daily: the scripted weights of the AI phase take 160 ms of thread
+  time a day with the cache and 178 ms without (paired difference 18 ms, 95 % interval 2 to 34); the phase's own length
+  does not change measurably, the work being spread over the worker threads.
 - **Nested parallel-fors of the AI update run inline** (`ai_nested_inline`, experimental, off). Parts of a country's
   AI update (the economic forecast among them) start a parallel-for of their own from the worker thread that runs the
   country, about 36 per phase on a late save; its tasks go to the scheduler where the other workers are busy with
@@ -644,7 +649,7 @@ clones.
 | `modifier_cascade_gate` | `2` | the country's and the relay network node's invalidations rebuild the node at once and invalidate its children only when its content changed: `2` every invalidation, `1` main-thread ones only, `3` count only, `0` the engine's cascades |
 | `node_trace` | `0` | measurement: the modifier graph's work by source per 30 game days (invalidations by call site and cascade root, rebuilds by category and context, the flush), written to the log |
 | `ai_parallel_lpt` | `0` | experimental: daily AI update with the countries processed heaviest first; measured no gain |
-| `ai_weight_cache` | `1` | scripted weight factors memoised per (weight, scope) within one daily AI phase |
+| `ai_weight_cache` | `1` | scripted weight factors memoised per (weight, scope) within one daily AI phase, or one fitting pass for a design that has no id yet |
 | `ai_nested_inline` | `0` | experimental: a parallel-for started inside a country's AI update runs on that thread; measured within noise |
 | `save_fast_format` | `1` | the numbers of a save file formatted by plain integer code instead of the runtime's printf (same text) |
 | `save_fast_writer` | `1` | the text of a save file put into the memory file without the engine's per-token temporaries, virtual size query, append and runtime memcpy (same bytes) |

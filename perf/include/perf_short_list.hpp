@@ -32,6 +32,7 @@ public:
         const int n = (int)visible.size();
         if (list_ || !Room(mine_, real.vt, std::max(n, 4), m)) return false;
         given_ = visible;
+        removed_ = false;
         if (n) memcpy((void*)mine_.data, visible.data(), (size_t)n * sizeof(Address));
         list_ = &real, saved_ = real;
         real.data = mine_.data, real.capacity = mine_.capacity, real.count = n;
@@ -48,7 +49,7 @@ public:
         const bool same = now.count == (int)given_.size() && (!now.count || !memcmp(its, given_.data(), given_.size() * sizeof(Address)));
         mine_ = now;   // when it had to grow, the engine has freed the old memory itself; the new one serves from now on
         mine_.count = 0;
-        if (same) return false;
+        if (same) return removed_;
         Address* all = (Address*)real.data;
         const auto in = [](const Address* p, size_t n, Address x) { return std::find(p, p + n, x) != p + n; };
         int kept = 0;
@@ -66,7 +67,12 @@ public:
     void Forget(Address e) {
         if (!list_) return;
         Address* all = (Address*)saved_.data;
+        const int before = saved_.count;
         saved_.count = (int)(std::remove(all, all + saved_.count, e) - all);
+        // The next occupant of this address is a new attachment. It must neither
+        // pass Return's unchanged-list check nor count as an original member.
+        const auto erased = std::erase(given_, e);
+        removed_ = removed_ || before != saved_.count || erased != 0;
     }
     void Release(const Memory& m) {
         Return(m);
@@ -90,5 +96,6 @@ private:
     EngineList* list_ = nullptr;   // the engine's, while it is lent
     EngineList saved_{}, mine_{};
     std::vector<Address> given_;
+    bool removed_ = false;
 };
 }  // namespace perf::shortlist

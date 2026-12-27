@@ -53,6 +53,33 @@ thread_local Counters local{};
 thread_local unsigned depth, creating;
 thread_local U country;
 thread_local uint64_t serial;
+// The AI may recycle a design, or change its role and populate it again,
+// before the country update ends. The normal Populate inside Create belongs
+// to that first fit. A recursive fit poisons the outer lease as well.
+thread_local uint64_t nextFit, currentFit;
+thread_local unsigned fitDepth;
+thread_local bool fromCreate;
+template<Part P>
+struct Fit {
+    Fit() {
+        if constexpr (P==Create || P==Populate) {
+            if (fitDepth==0) {
+                fromCreate=P==Create;
+                constexpr uint64_t tag=uint64_t{1}<<63;
+                currentFit=nextFit<tag-1 ? tag | ++nextFit : 0; // never recycle a token
+            } else if (P==Create || !fromCreate || fitDepth!=1) {
+                currentFit=0;
+            }
+            ++fitDepth;
+        }
+    }
+    ~Fit() {
+        if constexpr (P==Create || P==Populate) {
+            if (--fitDepth==0) currentFit=0;
+        }
+    }
+};
+
 thread_local uint64_t* children;
 void flush() {
     for(int i=0;i<Total;++i) if (local.calls[i]) {
@@ -127,6 +154,7 @@ void check(bool same,uint32_t before,Part p,U what) {
 }
 template<Part P,typename Call>
 __forceinline U invoke(U a,U b,U c,U d,U caller,Call native) {
+    const Fit<P> fit; // also covers the non-profiled early returns
     const bool root=P==Create || (timers && (P==Add || P==Defaults));
     if (!root && !depth) return native();
     const bool profile=timers && detail.load(std::memory_order_relaxed)!=0;
@@ -194,6 +222,8 @@ U detour(U a,U b,U c,U d,U e,U f,U g,U h,U i,U j) {
 }
 } // namespace
 
+uint64_t FitGeneration() { return installed ? currentFit : 0; }
+
 void Install(uintptr_t base) {
     image=base;
     timers=detail.load()!=0;
@@ -210,7 +240,7 @@ void Install(uintptr_t base) {
         Log("design_static unavailable: eligibility site changed");return;
     }
     for (unsigned n=0;n<Total;++n) {
-        if (n==Tech || (!timers && n!=Create && n!=Weight && n!=And)) continue;
+        if (n==Tech || (!timers && n!=Create && n!=Populate && n!=Weight && n!=And)) continue;
         auto p=(void*)(base+guards[n].addr);
         if (MH_CreateHook(p,targets[n],(void**)&trampoline[n])!=MH_OK ||
             EnableHook(p)!=MH_OK) {Log("design_static hook failed: %s",labels[n]);setting=0;return;}

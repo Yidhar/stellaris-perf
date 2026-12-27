@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <random>
 #include <set>
 
@@ -45,7 +46,75 @@ static void Erase(EngineList& l, Address x, bool swap) {
     }
 }
 
+// End an object's lifetime and reuse its actual storage, not just a fresh fake pointer.
+// The original list is full. A replacement alone must not need another allocation.
+static void Replace(const char* name, bool move, int replacements, bool grow, bool hidden = false) {
+    const auto errors = g_wrong;
+    struct Part { unsigned serial; };
+    alignas(Part) unsigned char storage[sizeof(Part)];
+    Part* part = new (storage) Part{0};
+    const Address a = (Address)part;
+    const Address keep = 1, other = 2, extra = 3;
+    EngineList l{7, (Address)Get(3 * sizeof(Address)), 3, 0};
+    Append(l, other);
+    Append(l, keep);
+    Append(l, a);
+    const Address original = l.data;
+    Short s;
+    std::vector<Address> shown{keep};
+    if (!hidden) shown.insert(move ? shown.begin() : shown.end(), a);
+    if (!s.Lend(l, shown, kMemory)) std::abort();
+    for (int i = 0; i < std::max(1, replacements); ++i) {
+        s.Forget(a);
+        Erase(l, a, move);
+        part->~Part();
+        if (replacements) {
+            part = new (storage) Part{(unsigned)i + 1};
+            Append(l, (Address)part);
+        }
+    }
+    if (grow) Append(l, extra);
+    g_empty = !grow;
+    const bool changed = s.Return(kMemory);
+    g_empty = false;
+    std::vector<Address> want{other, keep};
+    if (replacements) want.push_back(a);
+    if (grow) want.push_back(extra);
+    g_wrong += !changed || s.Open() || l.count != (int)want.size() || l.capacity < l.count ||
+               !std::equal(want.begin(), want.end(), (Address*)l.data) || ((l.data != original) != grow);
+    if (replacements) {
+        g_wrong += part->serial != (unsigned)replacements;
+        part->~Part();
+    }
+    // The next unmodified loan must take the normal no-change path.
+    if (!s.Lend(l, {keep}, kMemory)) std::abort();
+    g_wrong += s.Return(kMemory);
+    s.Release(kMemory);
+    l.count = 0;
+    Free(l);
+    g_wrong += !g_blocks.empty();
+    printf("%s: %s\n", name, errors == g_wrong ? "ok" : "FAIL");
+}
+
 int main() {
+    Replace("reuse same order, no spare storage", false, 1, false);
+    Replace("reuse after swap", true, 1, false);
+    Replace("death without replacement", false, 0, false);
+    Replace("reuse four times", false, 4, false);
+    Replace("reuse plus append, grow full list", true, 1, true);
+    Replace("reused hidden element", false, 1, false, true);
+    {
+        EngineList l{7, (Address)Get(sizeof(Address)), 1, 0};
+        Append(l, 1);
+        const EngineList before = l;
+        Short s;
+        g_empty = true;
+        g_wrong += s.Lend(l, {1}, kMemory) || s.Open() || memcmp(&l, &before, sizeof l) != 0;
+        g_empty = false;
+        s.Release(kMemory);
+        l.count = 0;
+        Free(l);
+    }
     std::mt19937 g(11);
     unsigned long long rounds = 0, changed = 0, grown = 0, refused = 0;
     for (int run = 0; run < 3000; ++run) {

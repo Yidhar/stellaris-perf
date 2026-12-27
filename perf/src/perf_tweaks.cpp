@@ -317,7 +317,7 @@ uint64_t HashKey(const RuleKey& k) {
     uint64_t h = (uint64_t)k.rule;
     const ScopeId* slots[4] = { &k.self, &k.from, &k.root, &k.prev };
     for (const ScopeId* p : slots) {
-        h = Mix(h, p->type ^ ((uint64_t)p->id << 20));
+        h = Mix(Mix(h, p->type), p->id);
         h = Mix(h, p->local);
     }
     return h ^ (h >> 33);  // the multiply leaves the low bits weak; they pick the set and way
