@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_frame_walks.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -60,6 +61,7 @@ void Install(uintptr_t base) {
     auto* p = reinterpret_cast<uint8_t*>(base + sdk::glob::CGuiGraphics_VisitNode);
     const auto* call = reinterpret_cast<const uint8_t*>(base + sdk::site::CGuiGraphics_Render2dTree_Visible);
     if (!Matches(p, call) || MH_CreateHook(p, (void*)&FrameTreeHint, &TreeResume) != MH_OK) {
+        ::perf::state::Note(::perf::state::Id::Tree, ::perf::state::Level::Locked, "hook_or_walk");
         Log("frame_tree_prefetch unavailable: walk bytes changed or hook could not be prepared");
         return;
     }
@@ -74,10 +76,12 @@ void Apply(int mode) {
         // Off means the uninstrumented loop, not a branch on every node.
         const auto rc = mode ? MH_EnableHook(g_target) : MH_DisableHook(g_target);
         if (rc != MH_OK) {
+            ::perf::state::Note(::perf::state::Id::Tree, ::perf::state::Level::Locked, "mode_switch");
             Log("frame_tree_prefetch: mode switch failed (%d)", (int)rc);
             return;
         }
     }
+    state::Clear(state::Id::Tree);
     g_mode.store(mode);
 }
 

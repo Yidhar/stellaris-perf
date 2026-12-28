@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_craft_lookup.hpp"
 #include "perf_craft_table.hpp"
 #include "perf_tweaks.hpp"
@@ -180,6 +181,7 @@ void Install(uintptr_t base) {
     g_base = base;
     g_ready = Same();
     for (const Hook& h : kHooks) g_ready = g_ready && MH_CreateHook((void*)(base + h.rva), h.detour, h.original) == MH_OK;
+    state::Check(state::Id::Craft, g_ready);
     Log("craft_lookup: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
@@ -192,8 +194,9 @@ void Apply(int mode) {
         for (const Hook& h : kHooks) ok = (mode ? MH_QueueEnableHook((void*)(g_base + h.rva)) : MH_QueueDisableHook((void*)(g_base + h.rva))) == MH_OK && ok;
         ok = MH_ApplyQueued() == MH_OK && ok;
         g_reset.store(true);   // the list was not watched until now
-        if (!ok) { Log("craft_lookup: a hook could not be switched, left off"); return; }
+        if (!ok) { ::perf::state::Note(::perf::state::Id::Craft, ::perf::state::Level::Locked, "hook_switch"); Log("craft_lookup: a hook could not be switched, left off"); return; }
     }
+    state::Clear(state::Id::Craft);
     g_mode.store(mode);
 }
 

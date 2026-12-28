@@ -18,7 +18,7 @@ bool KeepsTexts();   // every shader text comes by from the start of the game on
 bool Seen(void* shader);        // its text came by
 void Missed();                  // a shader was made before the plugin could read its text
 void OnAppUpdate(bool needed);  // the game's thread, no picture being drawn: what was missed is made again, once a game
-void Apply(int mode);
+void Apply(int mode, bool turretPass);   // settings worker, after the turret store has applied its own transition
 bool WatchPass();   // for the turret store: the mesh pass comes by here whatever the mode; false: it cannot
 void Drain();      // before the hooks go: the engine's own way, and no pass is on its way
 void Shutdown();   // after they are gone: the compiling threads have ended

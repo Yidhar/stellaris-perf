@@ -163,19 +163,24 @@ class PerfStats:
 
 # What write_perf_ini writes for a key the caller does not name: everything off, so a script measures only what it asks
 # for. Keys that are not listed here (newer options) are left out of the file, i.e. at the plugin's default.
-INI_OFF = {"frame_smoothing": -1, "sensor_storm_once": 0, "market_rule_once": 0, "fleet_manager_cache": 0,
+INI_OFF = {"opinion_prefix": 0, "frame_smoothing": -1, "name_id_guard": 0, "variable_names": 0, "sensor_storm_once": 0, "market_rule_once": 0, "fleet_manager_cache": 0,
+           "galaxy_pin_batch": 0, "ship_override_span": 0,
+           "fleet_daily_dead_code": 0, "ship_combat_only": 0, "startup_log_linear": 0, "startup_file_cache": 0,
+           "startup_lookup_hash": 0, "startup_script_reader": 0,
+           "craft_display": 0, "craft_exhaust": 0, "mesh_instances": 0, "turret_store": 0,
            "fleet_manager_reinforce_ms": 0, "ui_power_cache": 0, "fleet_upgrade_cache": 0, "cursor_path_cache": 0,
            "latest_design_cache": 0, "design_upkeep_once": 0, "tooltip_cache": 0, "tooltip_cache_ms": 250, "flag_simd": 0,
            "flag_expiry_skip": 0, "profile": 0, "rule_profile": 0, "modifier_flush": 0, "modifier_flush_max": 32,
            "species_scratch_fill": 0, "modifier_scan_simd": 0, "utility_slot_prefix": 0, "aura_fleet_chunk": 0,
+           "sim_prefetch_sail": 0,
            "sim_prefetch": 0, "sim_prefetch_ship": 0, "sim_prefetch_fleet": 0, "sim_prefetch_collect": 0, "sim_prefetch_post": 0, "sim_prefetch_planet": 0, "sim_prefetch_aura": 0, "sim_prefetch_ship_deep": 0,
            "ship_parallel_chunk": 0, "scope_profile": 0, "alloc_cache": 0, "alloc_cache_mb": 8, "combat_no_copy": 0,
            "combat_target_wake": 0, "carrier_full_fastpath": 0, "participant_empty_build": 0,
            "colony_monthly_batch": 0, "pop_jobs_single_pass": 0, "pop_faction_batch": 0, "pop_jobs_node_batch": 0,
            "pop_jobs_flush_first": 0, "node_trace": 0, "modifier_cascade_gate": 0, "ai_parallel_lpt": 0,
            "ai_weight_cache": 0, "ai_nested_inline": 0, "save_fast_format": 0, "save_fast_writer": 0, "tick_render_fps": 0,
-           "frame_tree_prefetch": 0, "particle_batch": 0, "particle_scale_once": 0, "particle_prefetch": 0, "system_exit_batch": 0, "craft_trail_batch": 0, "craft_lookup": 0, "frame_wait_profile": 0, "gateway_index": 0, "gateway_profile": 0, "border_sources": 0,
-           "design_static": 0, "design_profile": 0, "design_batch": 0, "design_available": 0, "trigger_eval": 0, "gateway_prune": 0,
+           "frame_tree_prefetch": 0, "particle_batch": 0, "particle_scale_once": 0, "particle_prefetch": 0, "system_exit_batch": 0, "craft_trail_batch": 0, "craft_lookup": 0, "frame_wait_profile": 0, "gateway_index": 0, "gateway_profile": 0, "star_sources": 0, "military_border_sources": 0, "failed_path_proof": 0, "fleet_sources": 0, "bypass_access_once": 0, "decision_prefix": 0, "border_sources": 0,
+           "design_static": 0, "design_profile": 0, "design_batch": 0, "design_available": 0, "design_defaults_parallel": 0, "trigger_eval": 0, "gateway_prune": 0,
            "galaxy_decouple": 0, "galaxy_keyframe_hz": 30, "galaxy_profile": 0, "scene_thread": 0, "scene_pause_idle": 0, "scene_keyframe_hz": 10,
            "render_rate": 0, "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
 

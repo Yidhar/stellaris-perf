@@ -1,5 +1,6 @@
 // Within one fit, reuse just the static rejection step of the utility slot
 // pass. The original per-candidate eligibility, weight and order are retained.
+#include "perf_state.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_hooks.hpp"
 #include "perf_autodesign.hpp"
@@ -58,7 +59,7 @@ static thread_local bool nested;
 template<class T> T load(P at,ptrdiff_t off) {
     T v; memcpy(&v,reinterpret_cast<const void*>(at+off),sizeof v);return v;
 }
-static void fail() { ++mismatch;blocked.store(true,relaxed); }
+static void fail() { ++mismatch;blocked.store(true,relaxed); ::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "verification"); }
 static bool accept(P t,B s) {
     P type=load<P>(t,sdk::rt::SlotAux_family);
     if(load<B>(type,sdk::rt::SlotAux_kind)!=0)return false;
@@ -140,7 +141,7 @@ extern "C" const List* UtilityPrefixPlan(P frame,B size,B dynamic,P db) {
         }
         v->kept=c.list.n;
         if(verify) {
-            if(before!=*rng) { ++rngDiff;blocked.store(true,relaxed); }
+            if(before!=*rng) { ++rngDiff;blocked.store(true,relaxed); ::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "rng"); }
             records+=n;return nullptr; // real descriptor, normal dispatch
         }
         // Only writes the home of RCX in this activation: the two DB fetches
@@ -150,7 +151,7 @@ extern "C" const List* UtilityPrefixPlan(P frame,B size,B dynamic,P db) {
         return &c.list;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         if(cache)cache->valid=false;
-        v->active=false;blocked.store(true,relaxed);return nullptr;
+        v->active=false;blocked.store(true,relaxed); ::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "descriptor_fault");return nullptr;
     }
 }
 extern "C" void UtilityPrefixObserved(P t,int i) {
@@ -165,11 +166,13 @@ void Install(uintptr_t base) {
     if(!body(base+sdk::fn::SlotAux_Pick,sdk::rt::SlotAux_bytes,sdk::rt::SlotAux_fingerprint)||
        !body(base+sdk::fn::Auto_AltSlots,sdk::rt::Auto_AltSlots_bytes,sdk::rt::Auto_AltSlots_fingerprint)||
        load<B>(pc,0)!=0xe8||pc+5+load<int>(pc,1)!=base+sdk::fn::SlotAux_Pick) {
+        ::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "signature");
         Log("utility_slot_prefix: selector or caller fingerprint mismatch; off");return;
     }
     if(MH_CreateHook((void*)(base+sdk::fn::SlotAux_Pick),(void*)enter,(void**)&pick)!=MH_OK||
        MH_CreateHook((void*)(base+sdk::site::SlotAux_Head),(void*)UtilityPrefixHead,&UtilityPrefixHeadNative)!=MH_OK||
        MH_CreateHook((void*)(base+sdk::site::SlotAux_Keep),(void*)UtilityPrefixKeep,&UtilityPrefixKeepNative)!=MH_OK) {
+        ::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "hook");
         Log("utility_slot_prefix: hook setup failed; off");return;
     }
     ready=true;
@@ -189,7 +192,7 @@ void Apply(int m) {
     if(bool(m)!=bool(old)) {set(sdk::fn::SlotAux_Pick,m!=0);set(sdk::site::SlotAux_Head,m!=0);}
     if((old==2)!=(m==2))set(sdk::site::SlotAux_Keep,m==2);
     if(!ok||MH_ApplyQueued()!=MH_OK) {
-        blocked.store(true);Log("utility_slot_prefix: hook transition failed; off");return;
+        blocked.store(true);::perf::state::Note(::perf::state::Id::Utility, ::perf::state::Level::Locked, "transition"); Log("utility_slot_prefix: hook transition failed; off");return;
     }
     mode.store(m);
 }

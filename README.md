@@ -588,9 +588,13 @@ installed and logs why.
   interface moves at the game's own frames. Private memory grows by about 50 MB in a calm system, 100 to 200 MB in
   most battles and up to about 500 MB at the height of the last one, and is given back when the system is left.
 
-  Nothing depends on which shaders or models a mod brings: what is recorded are the calls themselves. When something cannot
-  be recorded, another thread uses the game's device, the display fails or an exception occurs, the game draws by itself
-  from the next frame on and `logs/stellaris_perf.log` says why; `scene_thread=0` and `1` again gives it another try.
+  Nothing depends on which shaders or models a mod brings: what is recorded are the calls themselves.
+  On both views, temporary memory pressure or a display interruption hands drawing back to the game. The plugin
+  retries automatically after 2 seconds, doubling the delay up to 60 seconds. A minute of stable presentation
+  resets it. Hidden, minimized or occluded windows pause instead, without increasing the delay. Returning to a
+  visible or foreground window during backoff allows one early attempt, never more than one start per second.
+  Unsupported calls, incompatible devices, device loss and playback errors do not retry automatically.
+  See `logs/stellaris_perf.log` for the reason. Turning the affected option off and back on resets its retry state.
   Plug-ins that hook `IDXGISwapChain::Present`, as the MCP bridge does, are still called on the game's main thread, once
   for every frame the game hands over; so in a system they get their turn ten times a second instead of at every picture.
   An overlay or recorder sees the pictures only if it hooks `Present1`, too: that is what the plugin's thread shows them with.
@@ -683,9 +687,16 @@ clones.
 |---|---|---|
 | `frame_smoothing` | `-1` | `-1` leave the game's setting, `0` off, `1` on |
 | `sim_prefetch` | 1 | Serial simulation memory hints. 0 off, 1 on; per-loop distances: 0, 4, 8 or 16 objects. sim_prefetch_ship=8, sim_prefetch_fleet=8, sim_prefetch_collect=16, sim_prefetch_post=8, sim_prefetch_planet=4, sim_prefetch_aura=16, sim_prefetch_ship_deep=1. 1 also hints the validated first ship section; 0 keeps ship-body hints only. |
+| `sim_prefetch_sail` | 1 | During parallel ship movement, prefetch the next ship in the same work chunk. Requires `sim_prefetch=1`. 0 disables it; look ahead 1, 2, 4, 8 or 16 ships. No change to ship order, jobs or frame rate settings. |
 | `ship_parallel_chunk` | `16` | ships per chunk of the per-ship parallel update (`0` = the engine's `ships / tasks / 3`); the old key `fleet_parallel_grain1` is still read (`1` = this default, `0` = off) |
 | `gateway_index` | `1` | Search-local gateway membership checks: `0` native, `1` indexed, `2` verify both paths |
 | `gateway_profile` | `0` | `1` kernel timing histograms, `2` also log border queries (large diagnostic files) |
+| `failed_path_proof` | `1` | After a fleet failed on the preceding movement pass, try to prove the same destination unreachable using current incoming edges. Never reuse an answer. 0 off, 1 use only closed proofs, 2 check against the engine and keep its result. Unknown inputs or exhausted budgets use native search. |
+| `fleet_sources` | `1` | Settled paths for the same fleet during one AI assignment scan; no reuse across fleet or country changes. 0 native, 1 use, 2 verify. Enable before launch. |
+| `bypass_access_once` | `1` | Reuse read-only endpoint checks within one military scan, including validated pairs of natural wormholes. An unknown predicate runs normally and discards previous answers and paths. 0 native, 1 use, 2 verify. Enable before launch. |
+| `star_sources` | `1` | Reuse settled hop-count prefixes within a weekly AI domestic update. 0 off, 1 use, 2 verify. Select before launch. |
+| `military_border_sources` | `1` | Reuse settled country-distance prefixes within a weekly AI military update. 0 off, 1 use, 2 verify. Select before launch. |
+| `decision_prefix` | `1` | Reject decisions requiring a local owner on proven ownerless AI planet targets. 0 native, 1 use, 2 verify. Enable before launch. |
 | `border_sources` | `1` | Border search prefixes: `0` native, `1` reuse finalized nodes, `2` verify. Timings via `gateway_profile=1` |
 | `gateway_prune` | `1` | Ordinary gateway rows: `0` native, `1` prune dominated rows, `2` verify paths and cache writes |
 | `design_static` | `1` | Static design predicates: `0` native, `1` specialize, `2` verify and return native |
@@ -696,7 +707,10 @@ clones.
 | `utility_slot_prefix` | `1` | Reuse the ordered static utility-slot prefix within a fit on tables with at least 2,048 entries. 0 = native, 1 = on, 2 = verify (native results). |
 | `aura_fleet_chunk` | `1` | Cap only the fleet aura chunk at 32. Ship chunks are unchanged. 0 = native, 1 = on, 2 = verify (native results). |
 | `design_batch` | `1` | Weights within one fitting (AI or not): `0` off, `1` reuse, `2` verify all hits including the enabled AI phase cache and return engine answers |
+| `opinion_prefix` | `1` | Reject only an actor-only prefix that failed in this strategy scan; requires trigger_eval=1 without profiling. 0 off, 1 use, 2 verify and use normal results. |
+| `ship_override_span` | `1` | Daily fleet leader check: read component pointers in place, in order, without caching the result. `0` off, `1` on, `2` verify and use the engine answer |
 | `design_available` | 1 | Component build checks within one AI fitting only. 0 off, 1 reuse, 2 compare and return the engine result. Not default designs, slot checks, or power. |
+| `design_defaults_parallel` | 1 | Default designs: 0 off, 1 parallel first fitting with a spot check, 2 shadow only, 3 use and verify every result. The two direct creation refreshes require matching serial grants. Federation and awakened-empire reuse require 48 requests. For other standard empires, first batches may use an observed order only for exact sizes already in the recipient's own designs and seen in another standard empire. At least 48 matches and two-thirds coverage are required. An order or cursor miss discards the unused wave. Three consecutive pre-dispatch refusals pause work for 30 game days. A spot-check mismatch disables this feature for the rest of the process. Registration, roles and real random draws stay on the main thread. |
 | `design_profile` | `0` | Set `1` before loading the DLL for intrusive design timings in `logs/design_stats.json` |
 | `trigger_eval` | `1` | script triggers evaluated by one loop per tree; `2` verify (every tree also evaluated by the engine, answers compared, both timed); node counts require `profile=1` |
 | `fleet_daily_dead_code` | `1` | the fleets' daily update without an array nobody reads and a leader lookup whose result is dropped |
@@ -723,6 +737,7 @@ clones.
 | `render_rate` | `60` | in-game refresh timer: `0` use the engine's timer, `-1` use `refreshRate`, positive = Hz |
 | `galaxy_decouple` | `1` | galaxy map interpolation: `0` native, `1` enable when supported |
 | `galaxy_keyframe_hz` | `10` | source rate while nobody touches the map: `10`, `20`, `30` or `60` Hz; other values use 10. At least 30 during input or camera movement |
+| `galaxy_pin_batch` | `1` | Batch the middle star-pin constant uploads on the decoupled galaxy map; preserve every draw. 0 native, 1 on (requires D3D11.1 constant offsets), 2 compare each row and native bindings without batching |
 | `galaxy_profile` | `0` | set to `1` for per-frame diagnostics in `logs/galaxy.csv`; turn off after testing |
 | `scene_thread` | `1` | the inside of systems drawn by a thread of the plugin at the display's rate: `0` the game draws, `1` on |
 | `scene_keyframe_hz` | `10` | with it, the game's own frames per second while nobody touches the view: `10`, `20`, `30` or `60`; other values use 10. At least 30 during input or camera movement |
@@ -755,6 +770,8 @@ clones.
 | `startup_script_reader` | `1` | game start (and after): traits and static modifiers found by key through a hash, the reader's second scan of the global @variables, the arguments of a scripted effect or trigger put into its text in one pass, `ReplaceAll` in one pass (inline scripts), the lexer's table of token names extended instead of rebuilt (same results): `0` off, `1` on, `2` verify |
 | `tooltip_cache` | `1` | keep a tooltip's content while nothing that could change it happened: `0` off, `1` on, `2` verify |
 | `tooltip_cache_ms` | `250` | the longest a tooltip is kept, in ms of real time |
+| `variable_names` | `1` | Separate 32-bit variable names. 0: native; 2: check values, spellings and the callers still passing 16-bit IDs. Requires `name_id_guard=1` and installation before InitGame. Startup only: **exit the game before changing the setting or DLL**. Out of memory after activation cannot safely switch back to narrow keys and may prevent updates or saving. Multiplayer is unverified: all peers need the same build and settings. Other plugins reading or writing the old variable layout can conflict. Legitimate names survive, but previously lost names cannot be reconstructed. |
+| `name_id_guard` | `1` | Startup only. Treat the invalid 16-bit name ID as missing for variables and saved event targets; reject writes. A literal ERROR_FLAG_INDEX in a save is handled as a name, not deleted. Logs 80%, 95% and full usage plus the largest numeric name families when full. Does not increase capacity or recover lost values. Use the same setting on all peers. `0`: original behavior. |
 | `flag_simd` | `1` | `0` engine scan, `1` SSE2 scan, `2` verify |
 | `flag_expiry_skip` | `1` | skip daily expiry on containers without timed flags |
 | `modifier_flush` | `0` | `0` engine, `1` serial fast path, `2` verify, `3` control |

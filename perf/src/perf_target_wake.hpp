@@ -61,7 +61,10 @@ P Publish(P scheduler,P closure,P unused,U n,P handles,U pool) {
     if(b.saved) {
         ++batches;
         saved+=b.saved;
-        if(b.issued!=n/2)failed.store(true,std::memory_order_release);
+        if(b.issued!=n/2){
+            failed.store(true,std::memory_order_release);
+            state::Note(state::Id::TargetWake, state::Level::Locked, "issued_count");
+        }
     }
     return result;
 }
@@ -111,13 +114,16 @@ bool poolReady() {
     }
 }
 void Install(bool parent) {
-    if(!requested.load() || GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)<=8)return;
+    if(!requested.load()) { state::Note(state::Id::TargetWake, state::Level::Locked, "not_prepared"); return; }
+    if(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)<=8) { state::Note(state::Id::TargetWake, state::Level::Locked, "cpu_le_8"); return; }
     if(!parent || !verify()) {
         failed=true;
+        state::Note(state::Id::TargetWake, state::Level::Locked, "dispatch_signature");
         Log("combat_target_wake: unsupported combat dispatch, staying native");
         return;
     }
     if(!poolReady()) {
+        state::Note(state::Id::TargetWake, state::Level::Locked, "pool_unready_or_not_15");
         Log("combat_target_wake: normal worker pool unavailable or not 15 workers; staying native");
         return;
     }
@@ -128,6 +134,7 @@ void Install(bool parent) {
         EnableHook((void*)(base+sdk::fn::CPdxSignalQueue_Notify))==MH_OK &&
         EnableHook((void*)(base+sdk::fn::CombatTargets_AddTasks))==MH_OK &&
         EnableHook((void*)(base+sdk::fn::CombatTargets_Build))==MH_OK;
+    state::Check(state::Id::TargetWake, ready, "hook");
     if(!ready)failed=true;
     Log("combat_target_wake: dispatch, pool and join validation=%d",int(ready));
 }

@@ -1,4 +1,5 @@
 #include "perf_ships.hpp"
+#include "perf_state.hpp"
 #include "perf_micro.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
@@ -345,7 +346,11 @@ void SetMode(int mode, int serial_max, int chunk, bool verify_participants) {
     }
     g_serial_max.store(serial_max);
     const bool want_body = mode == 2 || (verify_participants && g_body_hook);
-    if (mode == 2 && !g_records) g_records = (Record*)VirtualAlloc(nullptr, sizeof(Record) * kRecords, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (mode == 2 && !g_records) {
+        g_records = (Record*)VirtualAlloc(nullptr, sizeof(Record) * kRecords, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (g_records) state::Clear(state::Id::ShipsRecords);
+        else state::Note(state::Id::ShipsRecords, state::Level::Locked, "verify_record_allocation");
+    }
     if (want_body != g_body_enabled) {
         const LPVOID body = (LPVOID)(g_base + sdk::fn::CShip_MicroUpdateParallel);
         if (want_body) {

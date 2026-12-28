@@ -5,6 +5,7 @@
 // jump leads to a few instructions generated here (a "stub") that call a C++ function and continue at the engine's own
 // instructions after the loop, with the registers the loop would have left. Every patch site is checked byte for byte
 // first (layout constants against the SDK); a mismatch leaves that part off and says so in the log.
+#include "perf_state.hpp"
 #include "perf_startup.hpp"
 #include "perf_tweaks.hpp"
 
@@ -744,7 +745,11 @@ bool Install(uintptr_t base) {
     }
     // (a registration hook left alone only keeps a set nobody asks; the removal never skips unless both are in)
     g_deferred_ready.store(g_deferred_installed, std::memory_order_release);
+    state::Check(state::Id::Newlines, g_log_installed);
+    state::Check(state::Id::Hash, g_modifier_installed && g_add_modifier_installed && g_variable_installed && g_effect_installed && g_deferred_installed, "startup_subhook", state::Level::Partial);
+    state::Check(state::Id::Reader, script && g_global_variable_installed, "script_subhook", state::Level::Partial);
     const bool index = files::Install(base);
+    state::Check(state::Id::File, index, "file_import");
     Log("startup: log_linear %s, modifier hash %s (registration %s), variable hash %s (the reader's global scan %s), effect "
         "backward scan %s, deferred reference shortcut %s, file index %s",
         g_log_installed ? "patched" : "unavailable", g_modifier_installed ? "patched" : "unavailable",

@@ -1,6 +1,7 @@
 // Simulation prefetch. Every instruction window is verified before the initial
 // hook batch. Only the game thread switches the hints; never patch a running
 // worker and never hold a reference to a game object across calls.
+#include "perf_state.hpp"
 #include "perf_sim_prefetch.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
@@ -36,6 +37,10 @@
 // Assembly operand: sdk::rt::SimPF_Planet_firstQueueCount
 // Assembly operand: sdk::rt::SimPF_Planet_secondQueueCount
 // Assembly operand: sdk::glob::SimPF_Post_FleetRefs
+// Assembly operand: sdk::rt::SimPF_Sail_iface
+// Assembly operand: sdk::rt::SimPF_Sail_pos
+// Assembly operand: sdk::rt::SimPF_Sail_state
+// Assembly operand: sdk::rt::SimPF_Sail_timer
 // Assembly operand: sdk::rt::SimPF_Ship_craftCount
 // Assembly operand: sdk::rt::SimPF_Ship_idCount
 // Assembly operand: sdk::rt::SimPF_Ship_ids
@@ -58,6 +63,7 @@ void PFCollectHint(); void* PFCollectOrig; unsigned PFCollectK;
 void PFPostHint(); void* PFPostOrig; unsigned PFPostK;
 void PFPlanetHint(); void* PFPlanetOrig; unsigned PFPlanetK;
 void PFAuraHint(); void* PFAuraOrig; unsigned PFAuraK;
+void PFSailHint(); void* PFSailOrig; unsigned PFSailK;
 }
 namespace {
 using U=uint64_t;
@@ -88,6 +94,8 @@ Site rows[] = {
      sdk::rt::SimPF_Planet_bytes,uint32_t(sdk::rt::SimPF_Planet_fingerprint),PFPlanetHint,&PFPlanetOrig,&PFPlanetK,nullptr,nullptr,false},
     {"Aura",sdk::glob::SimPF_Aura_Begin,sdk::glob::SimPF_Aura_Hint,sdk::glob::SimPF_Aura_End,
      sdk::rt::SimPF_Aura_bytes,uint32_t(sdk::rt::SimPF_Aura_fingerprint),PFAuraHint,&PFAuraOrig,&PFAuraK,nullptr,nullptr,false},
+    {"Sail",sdk::glob::SimPF_Sail_Begin,sdk::glob::SimPF_Sail_Hint,sdk::glob::SimPF_Sail_End,
+     sdk::rt::SimPF_Sail_bytes,uint32_t(sdk::rt::SimPF_Sail_fingerprint),PFSailHint,&PFSailOrig,&PFSailK,nullptr,nullptr,false},
 };
 constexpr int count = int(sizeof(rows)/sizeof(rows[0]));
 constexpr unsigned width=6;
@@ -98,12 +106,16 @@ std::atomic<U> requested{0}, applied{0};
 std::atomic<bool> failed{false};
 std::atomic<unsigned> switches{0};
 bool ready=false;
-thread_local bool inTick;
+// Workers can only reach the ship movement job inside MicroUpdate.
+// Its dispatch joins before returning to this thread. An inserted frame
+// or a nested tick must not change distances or patch the running loop.
+thread_local unsigned tickDepth;
+thread_local bool joined;
 U config(const Settings& s) {
     if(s.sim_prefetch!=1) return 0;
     U v=0;
     auto put=[&](unsigned n,int k,bool deep=false){
-        if(k==4 || k==8 || k==16)
+        if(k==4 || k==8 || k==16 || (n==6 && (k==1 || k==2)))
             v |= U(unsigned(k) | (deep ? deepFlag : 0u))<<(n*width);
     };
     put(0,s.sim_prefetch_ship,s.sim_prefetch_ship_deep == 1);
@@ -112,6 +124,7 @@ U config(const Settings& s) {
     put(3,s.sim_prefetch_post);
     put(4,s.sim_prefetch_planet);
     put(5,s.sim_prefetch_aura);
+    put(6,s.sim_prefetch_sail);
     return v;
 }
 bool check(Site& r) {
@@ -124,6 +137,7 @@ bool check(Site& r) {
     return hash==r.fingerprint;
 }
 void disable(const char* text,const char* name) {
+    state::Note(state::Id::SimPF, state::Level::Locked, text);
     if(!failed.exchange(true)) Log("sim_prefetch disabled: %s, %s",text,name);
 }
 void sync(U next) {
@@ -166,27 +180,23 @@ void Install(uintptr_t image) {
     }
 
     ready=true;
-    Log("sim_prefetch: %d serial loops validated",count);
+    Log("sim_prefetch: %d loops validated",count);
 }
 void Request(const Settings& s) {
     requested.store(config(s),std::memory_order_release);
 
 }
 void Idle() {
-    if(!inTick && requested.load(std::memory_order_relaxed)!=applied.load(std::memory_order_relaxed) && OnTickThread()) {
-
+    // GUI after a complete outer tick is also a joined boundary (pause).
+    if (joined && !tickDepth && requested.load(std::memory_order_relaxed) != applied.load(std::memory_order_relaxed) && OnTickThread())
         sync(requested.load(std::memory_order_acquire));
-    }
 }
 void Begin() {
-    inTick=true;
-    U next=requested.load(std::memory_order_acquire);
-
-    sync(next);
+    if (tickDepth++ == 0)
+        sync(requested.load(std::memory_order_acquire));
 }
 void End() {
-
-    inTick=false;
+    if (--tickDepth == 0) joined=true;
 }
 std::string Stats() {
 

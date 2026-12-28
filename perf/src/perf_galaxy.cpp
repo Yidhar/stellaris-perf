@@ -2,8 +2,9 @@
 #include "perf_render.hpp"
 #include "perf_tweaks.hpp"
 #include "galaxy/capture.hpp"
+#include "galaxy/compositor.hpp"
 #include "galaxy/engine.hpp"
-#include "galaxy/shaders.hpp"
+#include "galaxy/preparation.hpp"
 #include "MinHook.h"
 #include <intrin.h>
 #include <atomic>
@@ -20,6 +21,7 @@ std::atomic<uint64_t> revision{};
 Address image;
 std::atomic<unsigned> presents{};
 bool installed, active, blocked;
+ShaderStartup shaders;
 
 using PresentFn = bool (*)(void*);
 using UpdateFn = void (*)(Address, Address, Address, Address, Address, float);
@@ -266,25 +268,39 @@ void ReportFailure(const char* text) noexcept {
 void Configure(uintptr_t base, bool on, int hz, bool diagnostics) {
     rate = hz;
     profile = diagnostics;
+    if (!on) shaders.cancel(); // also while a retry is pending and Requested() is false
     if (on == Requested())
         return;
     if (on) {
         if (blocked)
             return;
         if (!render::RateInstalled()) {
+            state::Note(state::Id::GalaxyHook, state::Level::Locked, "native rate check unavailable");
             ReportFailure("native rate check unavailable");
             blocked = true;
             return;
         }
-        if (!PrepareCompute()) {
-            ReportFailure("compute shader compilation");
-            blocked = true;
+        const auto ms = GetTickCount64();
+        const unsigned failures = shaders.retry.failures();
+        if (!shaders.prepare(base, ms, PrepareCompute, Composer::prepare)) {
+            if (shaders.permanent) {
+                blocked = true;
+                ReportFailure(state::Read(state::Id::GalaxyShader).reason);
+            } else if (shaders.retry.failures() != failures) {
+                if (shaders.retry.exhausted())
+                    ReportFailure("shader memory retries exhausted; toggle galaxy_decouple to retry");
+                else
+                    Log("galaxy: %s; retry in %llu s", state::Read(state::Id::GalaxyShader).reason,
+                        (unsigned long long)((shaders.retry.until() - ms) / 1000));
+            }
             return;
         }
+        if (failures) Log("galaxy: shader preparation recovered");
         image = base;
         if (!active) {
             CaptureStart(image);
             if (!Switch(true)) {
+                state::Note(state::Id::GalaxyHook, state::Level::Locked, "capture signature or hook unavailable");
                 blocked = true;
                 return;
             }
@@ -299,6 +315,10 @@ void Configure(uintptr_t base, bool on, int hz, bool diagnostics) {
     Log("galaxy: requested=%d galaxy_keyframe_hz=%d profile=%d", on, hz, diagnostics);
 }
 void Service() {
+    // SetUserSettings skips unchanged INI values. Service runs on the same
+    // worker every two seconds, even when no map has ever been captured.
+    if (shaders.pending && shaders.retry.due(GetTickCount64()))
+        Configure(shaders.pending, true, RequestedRate(), Profiling());
     if (active && !Requested() && Drained()) {
         Switch(false);
         polling = false;
@@ -306,6 +326,7 @@ void Service() {
     Flush();
 }
 void Drain() {
+    shaders.cancel();
     if (!active)
         return;
     requested = false;

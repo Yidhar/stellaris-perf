@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_combat.hpp"
 #include "perf_micro.hpp"
 #include "perf_tweaks.hpp"
@@ -233,6 +234,7 @@ RandomState randomState() {
 }
 void fail(bool craft,const char* part,U key) {
     auto& flag=craft?badCraft:badTable;
+    state::Note(craft ? state::Id::MicroCarrier : state::Id::MicroParticipant, state::Level::Locked, "verification");
     if(!flag.exchange(true)) Log("micro: MISMATCH %s key=%u; bypassing shortcut",part,key);
     (craft?ctx.craft:ctx.table).n[Diff]++;
 }
@@ -500,6 +502,7 @@ void ShipRead(const void* ship,const void* participants) {
     if(!same){
         if(!shipBad.fetch_add(1)) Log("micro: ship read MISMATCH fleet=%u found=%d shared=%d",
                                       id,p!=0,combat::Patched());
+        state::Note(state::Id::MicroParticipant, state::Level::Locked, "ship_read");
         badTable.store(true);
     }
 }
@@ -537,6 +540,9 @@ void Install(P image) {
         call(sdk::site::Micro_ClearCall,sdk::fn::Micro_Destroy) &&
         hook(sdk::fn::Micro_Find,Find,originalFind) &&
         hook(sdk::fn::Micro_Destroy,Destroy,originalDestroy);
+    state::Check(state::Id::MicroCarrier, craftReady);
+    state::Check(state::Id::MicroParticipant, tableReady);
+    state::Check(state::Id::CheckParticipant, checksReady, "reader_check");
     Log("micro: validated craft=%d participant=%d readers=%d (failed checks stay off)",craftReady,tableReady,checksReady);
 }
 void Apply(int c,int p,bool body_enabled) {
@@ -552,6 +558,8 @@ void Apply(int c,int p,bool body_enabled) {
         ok &= set(sdk::fn::Micro_Destroy,p==2);
     }
     if(!ok || MH_ApplyQueued()!=MH_OK){
+        state::Note(state::Id::MicroParticipant, state::Level::Locked, "hook_switch");
+        state::Note(state::Id::MicroCarrier, state::Level::Locked, "hook_switch");
         Log("micro: could not switch hooks; both modes bypassed");
         badTable=true;badCraft=true;p=c=0;
     }

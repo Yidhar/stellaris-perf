@@ -1,3 +1,5 @@
+#include "perf_state.hpp"
+#include "perf_opinion_prefix.hpp"
 #include "perf_trigger.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
@@ -10,6 +12,265 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+
+namespace perf::trigger {
+static uint8_t OpinionClause(const void* definition, void* scope);
+}
+
+// The only reusable fact is that the prefix actually visited
+// had no inputs other than the current actor and forced a false result.
+namespace perf::opinion78 {
+using U=uintptr_t;
+using I=uint32_t;
+using B=uint8_t;
+using Scan=void(*)(U,U,U);
+static U image;
+static Scan original;
+using Clause = uint8_t (*)(const void*, void*);
+static Clause originalClause;
+static std::atomic<bool> failed{};
+static std::atomic<unsigned> wanted{};
+static std::atomic<uint64_t> checked{},wrong{},randomChanges{};
+static bool ready,attached;
+static thread_local unsigned mode;
+static void* scanTarget() { return (void*)(image + sdk::fn::Opinion78_Scan); }
+static void* clauseTarget() { return (void*)(image + sdk::fn::Opinion78_Clause); }
+template<class T> __forceinline T read(U p,ptrdiff_t off=0) {
+    T v; memcpy(&v,(const void*)(p+off),sizeof(v));return v;
+}
+static bool code(U a,U n,I h) {
+    I v=2166136261u;
+    for(U i=0;i<n;i++)v=(v^read<B>(image+a,i))*16777619u;
+    return v==h;
+}
+enum : unsigned {Type=1,Personality=2,Nomad=4,Ethics=8};
+// No duplicate evaluation: trace the nodes touched by the regular trigger
+// interpreter. An unsupported leaf/evaluator poisons the whole proof.
+struct Proof {
+    unsigned fields=0; bool bad=false;
+    __forceinline void observe(U vt,unsigned kind,unsigned flags,uint64_t mask,int bodySlot){
+        if(bad)return;
+        if((flags&2)||(!(flags&1)&&!(mask&sdk::rt::Opinion78_countryTag))){bad=true;return;}
+        if(kind!=0)return; // Structural operations in Run are strictly local.
+        const U handler=read<U>(vt,bodySlot*sizeof(U))-image;
+        const auto k=vt-image;
+        if(k==sdk::rt::Market_CIsCountryTypeTrigger_vtable && handler==sdk::fn::CIsCountryTypeTrigger_ActualEvaluate)fields|=Type;
+        else if(k==sdk::rt::Opinion78_PersonalityVtable && handler==sdk::fn::Opinion78_Personality)fields|=Personality;
+        else if(k==sdk::rt::Opinion78_NomadVtable && handler==sdk::fn::Opinion78_Nomad)fields|=Nomad;
+        else if(k==sdk::rt::Opinion78_EthicVtable && handler==sdk::fn::Opinion78_Ethic)fields|=Ethics;
+        else bad=true;
+    }
+};
+struct Slot { U tree; unsigned fields; };
+struct Snapshot{U type,personality;I nomad,n;U ethics[16];};
+struct Window {
+    U actor;
+    I id;
+    unsigned count,pos;
+    bool allow,valid,inClause;
+    Snapshot s;
+    Slot slots[512]; // uninitialized beyond count, valid only during this Scan
+};
+static __forceinline bool actorLive(const Window& w){
+    auto db=read<U>(image,sdk::glob::TPdxRef_CCountry_pDatabase);
+    auto i=w.id&sdk::rt::TPdxRef_index_mask;
+    if(!db||i>=read<I>(db,sdk::rt::TPdxRefDatabase_capacity))return false;
+    const U list=read<U>(db,sdk::rt::TPdxRefDatabase_slots);
+    return list&&read<U>(list,i*sdk::rt::TPdxRefDatabase_slot_size+sdk::rt::TPdxRefDatabase_slot_object)==w.actor &&
+        read<I>(w.actor,sdk::rt::CCountry_id)==w.id &&
+        read<U>(w.actor,sdk::rt::Opinion78_validSub)==image+sdk::rt::Opinion78_countryVtable;
+}
+static bool freeze(Window& w){
+    if(!w.actor||!actorLive(w))return false;
+    auto& s=w.s;
+    s.type=read<U>(w.actor,sdk::rt::Market_country_type);
+    s.personality=read<U>(w.actor,sdk::rt::AutoDefault_personality);
+    s.nomad=read<I>(w.actor,sdk::rt::Opinion78_flags)&sdk::rt::Opinion78_nomadMask;
+    s.n=read<I>(w.actor,sdk::rt::Opinion78_ethicCount);
+    if(!s.type||s.n>_countof(s.ethics))return false;
+    if(s.n){
+        U data=read<U>(w.actor,sdk::rt::Opinion78_ethics);
+        if(!data)return false;
+        memcpy(s.ethics,(const void*)data,sizeof(U)*s.n);
+    }
+    return true;
+}
+static bool snapshot(Window& w){
+    __try{return freeze(w);}
+    __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+static __forceinline bool unchanged(const Window& w,U s,unsigned bits){
+    if(read<U>(s)!=image+sdk::rt::Opinion78_scopeVtable ||
+       read<U>(s,sdk::rt::CEventScope_type)!=sdk::rt::Opinion78_countryTag ||
+       read<I>(s,sdk::rt::CEventScope_id)!=w.id ||read<U>(s,sdk::rt::CEventScope_local)||!actorLive(w))return false;
+    if((bits&Type)&&read<U>(w.actor,sdk::rt::Market_country_type)!=w.s.type)return false;
+    if((bits&Personality)&&read<U>(w.actor,sdk::rt::AutoDefault_personality)!=w.s.personality)return false;
+    if((bits&Nomad)&&(read<I>(w.actor,sdk::rt::Opinion78_flags)&sdk::rt::Opinion78_nomadMask)!=w.s.nomad)return false;
+    if(bits&Ethics){
+        if(read<I>(w.actor,sdk::rt::Opinion78_ethicCount)!=w.s.n)return false;
+        if(w.s.n){
+            const U data=read<U>(w.actor,sdk::rt::Opinion78_ethics);
+            if(!data||memcmp(w.s.ethics,(const void*)data,sizeof(U)*w.s.n))return false;
+        }
+    }
+    return true;
+}
+static void fault(bool different,bool draws){
+    ++checked;
+    if(different)++wrong;
+    if(draws)++randomChanges;
+    if((different||draws)&&!failed.exchange(true)){
+        state::Note(state::Id::OpinionPrefix,state::Level::Locked,draws ? "rng_mismatch" : "answer_or_proof_mismatch");
+        Log("opinion_prefix: comparison failed, disabling (answer or proof=%d, random=%d)",int(different),int(draws));
+    }
+}
+// The call site below is the ordered list, not the separate special modifier.
+// Position is only a hint. Only a live, identical AND root can match a slot.
+template<class Next> __forceinline I evaluate(Window* w,U tree,U scope,Next run) {
+    if(w->pos>=_countof(w->slots))return run(nullptr);
+    const unsigned at=w->pos++;
+    const bool fresh=at>=w->count;
+    Slot& slot=w->slots[at];
+    // Check live map state on every hit, not only on the learning pass.
+    if(read<B>(tree,sdk::rt::CTrigger_owns_map) || read<U>(tree,sdk::rt::CTrigger_map)){
+        if(fresh){++w->count;slot={};}
+        return run(nullptr);
+    }
+    if(!fresh){
+        if(!slot.fields ||slot.tree!=tree||!unchanged(*w,scope,slot.fields)){
+            return run(nullptr);
+        }
+        if(mode==1)return 0;
+    }else{
+        ++w->count;
+        slot={tree,0};
+        if(!unchanged(*w,scope,Type|Personality|Nomad|Ethics))return run(nullptr);
+    }
+    Proof proof;
+    const I before=read<I>(image,sdk::glob::CRandom_counter);
+    w->inClause=true;
+    const I result=run(&proof);
+    w->inClause=false;
+    const bool draws=before!=read<I>(image,sdk::glob::CRandom_counter);
+    const bool pass=!result&&!proof.bad&&proof.fields&&!draws &&
+        unchanged(*w,scope,proof.fields)&&read<U>(tree)==image+sdk::rt::CAndTrigger_vtable&&!failed.load(std::memory_order_relaxed);
+    if(fresh){
+        if(pass){slot.fields=proof.fields;}
+    }else{
+        const bool bad=!pass||proof.fields!=slot.fields;
+        fault(bad,draws);
+        if(bad||draws)w->valid=false;
+    }
+    return result;
+}
+int directed(Window* w,U ret,Opinion next,const void* actor,const void* other,void* reason){
+    const bool prev=w->allow;
+    if(prev||w->inClause||!other||U(actor)!=w->actor||reason||
+       (ret!=image+sdk::site::Opinion78_Direct+sdk::rt::Micro_callLength &&
+        ret!=image+sdk::site::Opinion78_Cache+sdk::rt::Micro_callLength)){
+        w->allow=false;
+        __try{return next(actor,other,reason);}
+        __finally{w->allow=prev;}
+    }
+    w->pos=0;
+    w->allow= !failed.load(std::memory_order_relaxed);
+    __try{return next(actor,other,reason);}
+    __finally{
+        w->allow=false;
+    }
+}
+static __declspec(noinline) void session(U policy,U actor,U ai){
+    Window frame;
+    frame.actor=actor;
+    frame.id=read<I>(actor,sdk::rt::CCountry_id);
+    frame.count=frame.pos=0;
+    frame.allow=frame.inClause=false;
+    frame.valid=false;
+    if(mode)frame.valid=snapshot(frame);
+    window=&frame;
+    __try{original(policy,actor,ai);}
+    __finally{
+        window=nullptr;
+    }
+}
+static void scan(U policy,U actor,U ai){
+    if(window){
+        window->valid=false;
+        original(policy,actor,ai);
+        return;
+    }
+    if(!mode||!actor||U(_ReturnAddress())!=image+sdk::site::Opinion78_ScanCall+sdk::rt::Opinion78_virtualLength ||
+       failed.load(std::memory_order_relaxed)||!OnTickThread())
+        return original(policy,actor,ai);
+    return session(policy,actor,ai);
+}
+static bool signatures(){
+    return code(sdk::fn::Opinion78_Scan,sdk::rt::Opinion78_Scan_bytes,sdk::rt::Opinion78_Scan_fingerprint)&&code(sdk::fn::Opinion78_Priority,sdk::rt::Opinion78_Priority_bytes,sdk::rt::Opinion78_Priority_fingerprint)
+        &&code(sdk::fn::Opinion78_Clause,sdk::rt::Opinion78_Clause_bytes,sdk::rt::Opinion78_Clause_fingerprint)&&code(sdk::fn::CCountry_CalcOurOpinionOfOtherNoScopeCopy,sdk::rt::Opinion78_Loop_bytes,sdk::rt::Opinion78_Loop_fingerprint)
+        &&code(sdk::fn::CCountry_CalcOurOpinionOfOther,sdk::rt::Opinion78_Outer_bytes,sdk::rt::Opinion78_Outer_fingerprint)&&code(sdk::fn::Opinion78_Relation,sdk::rt::Opinion78_Relation_bytes,sdk::rt::Opinion78_Relation_fingerprint)
+        &&code(sdk::fn::Opinion78_ScopeValid,sdk::rt::Opinion78_ScopeValid_bytes,sdk::rt::Opinion78_ScopeValid_fingerprint)&&code(sdk::fn::Opinion78_GetCountry,sdk::rt::Opinion78_GetCountry_bytes,sdk::rt::Opinion78_GetCountry_fingerprint)
+        &&code(sdk::fn::Opinion78_Nomad,sdk::rt::Opinion78_Nomad_bytes,sdk::rt::Opinion78_Nomad_fingerprint)&&code(sdk::fn::Opinion78_Ethic,sdk::rt::Opinion78_Ethic_bytes,sdk::rt::Opinion78_Ethic_fingerprint)
+        &&code(sdk::fn::CIsCountryTypeTrigger_ActualEvaluate,sdk::rt::Opinion78_Type_bytes,sdk::rt::Opinion78_Type_fingerprint)&&code(sdk::fn::Opinion78_Personality,sdk::rt::Opinion78_Personality_bytes,sdk::rt::Opinion78_Personality_fingerprint)
+        &&code(sdk::fn::AutoDefault_True,sdk::rt::AutoDefault_True_bytes,sdk::rt::AutoDefault_True_hash)
+        &&code(sdk::rt::Opinion78_runThunk,sdk::rt::Opinion78_Thunk_bytes,sdk::rt::Opinion78_Thunk_fingerprint)
+        &&read<U>(image+sdk::rt::CAndTrigger_vtable,sdk::rt::Opinion78_runSlotBytes)==image+sdk::rt::Opinion78_runThunk
+        &&read<U>(image+sdk::rt::CAndTrigger_vtable,sdk::vt::CTrigger_Evaluate*sizeof(U))==image+sdk::fn::CTrigger_Evaluate
+        &&read<U>(image+sdk::rt::Opinion78_scopeVtable,sdk::vt::CEventScope_IsValid*sizeof(U))==image+sdk::fn::Opinion78_ScopeValid
+        &&read<U>(image+sdk::rt::Opinion78_countryVtable,sdk::rt::Opinion78_validSlotBytes)==image+sdk::fn::AutoDefault_True;
+}
+void Install(U base){
+    image=base;
+    if(!signatures()||!trigger::Installed()||
+       MH_CreateHook(scanTarget(),(void*)scan,(void**)&original)!=MH_OK||
+       MH_CreateHook(clauseTarget(),(void*)trigger::OpinionClause,(void**)&originalClause)!=MH_OK){
+        // A failed trigger installer already owns the shared Trigger slot.
+        if(trigger::Installed()) state::Note(state::Id::OpinionPrefix,state::Level::Locked,"hook_or_layout");
+        Log("opinion_prefix: code, class table or hook mismatch; staying native");
+        return;
+    }
+    ready=true;
+    Log("opinion_prefix validated");
+}
+void Apply(int v){
+    unsigned n=v==1||v==2?unsigned(v):0;
+    if(wanted.exchange(n)!=n)Log("opinion_prefix=%u",n);
+}
+void Begin(){
+    if(!ready||window)return;
+    const unsigned next=failed.load(std::memory_order_relaxed)?0:wanted.load(std::memory_order_relaxed);
+    const bool arm=next!=0;
+    if(arm!=attached){
+        // Both targets change only at the existing idle-worker tick boundary.
+        auto enqueue=arm?MH_QueueEnableHook:MH_QueueDisableHook;
+        auto rc=enqueue(scanTarget());
+        if(rc==MH_OK)rc=enqueue(clauseTarget());
+        if(rc==MH_OK)rc=MH_ApplyQueued();
+        if(rc!=MH_OK){
+            mode=0;
+            if(!failed.exchange(true))
+                state::Note(state::Id::OpinionPrefix,state::Level::Locked,"switch_failed");
+            MH_QueueDisableHook(scanTarget());
+            MH_QueueDisableHook(clauseTarget());
+            MH_ApplyQueued();
+            attached=false;
+            Log("opinion_prefix: switch failed %d; using original clauses",int(rc));
+            return;
+        }
+        attached=arm;
+    }
+    mode=next;
+}
+// Verification may be running in a startup-only session with no DLL unload.
+static std::string VerifyStats(){
+    if(wanted.load(std::memory_order_relaxed)!=2)return {};
+    return " | opinion_prefix=2(checked="+std::to_string(checked.load())+
+           " wrong="+std::to_string(wrong.load())+" rng="+std::to_string(randomChanges.load())+
+           " failed="+std::to_string(int(failed.load()||!ready))+")";
+}
+void Finish(){
+    Log("opinion_prefix checked=%llu wrong=%llu rng=%llu failed=%u",checked.load(),wrong.load(),randomChanges.load(),unsigned(failed.load()||!ready));
+}
+} // namespace perf::opinion78
 
 namespace perf::trigger {
 namespace {
@@ -104,8 +365,12 @@ inline T At(const void* p, ptrdiff_t off) {
 }
 
 // One tree. `primed`: the caller is CContextTrigger::Evaluate, which found this scope valid right before the call.
-template <bool Detail>
-__declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
+// The empty pack keeps the ordinary evaluator's three-argument ABI.
+template <bool Detail, class... Observer>
+__declspec(noinline) uint32_t Run(void* root, void* scope, bool primed, Observer*... observer) {
+    constexpr bool Trace = sizeof...(Observer) != 0;
+    [[maybe_unused]] opinion78::Proof* proof = nullptr;
+    if constexpr (Trace) proof = (observer, ...);
     Frame st[kDepth];
     int sp = 0;
     [[maybe_unused]] uint32_t n[kCounts];
@@ -129,6 +394,10 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
         {
             void** const vt = *(void***)node;
             const Entry* const e = Lookup(vt);
+            if constexpr(Trace) {
+                if (!e || (e->flags & kOwnEval)) proof->bad=true;
+                else proof->observe(uintptr_t(vt),e->kind,e->flags,e->mask,kSlotBody);
+            }
             if (!e) {  // a class the table does not know: the engine's Evaluate
                 if constexpr (Detail) ++n[kUnknown];
                 r = (uint8_t)(at_root ? g_orig(node, scope) : ((EvalFn)vt[kSlotEvaluate])(node, scope));
@@ -149,11 +418,13 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                     if constexpr (Detail) ++n[kValidAsked];
                 }
                 if (!valid) {  // IsScopeOk is false without a word for an invalid scope, whatever its type
+                    if constexpr (Trace) proof->bad=true;
                     if constexpr (Detail) ++n[kInvalid];
                     r = 0;
                     goto unwind;
                 }
                 if (!(type & e->mask)) {  // a valid scope of the wrong type: the engine's error path decides
+                    if constexpr (Trace) proof->bad=true;
                     if constexpr (Detail) ++n[kWrongScope];
                     r = (uint8_t)g_orig(node, scope);
                     goto unwind;
@@ -167,11 +438,13 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                 case kScripted: {
                     void* const inner = At<void*>(node, sdk::rt::CScriptedTrigger_inner);
                     if (!inner) {
+                        if constexpr(Trace) proof->bad=true;
                         r = 0;
                         goto unwind;
                     }
                     const uint8_t mode = At<uint8_t>(node, sdk::rt::CScriptedTrigger_mode);
-                    if (mode == 0 || (mode == 1 && sp == kDepth)) {  // a value compare, or no frame left: the engine's body
+                    if (mode == 0 || (mode == 1 && sp == kDepth)) {
+                        if constexpr(Trace) proof->bad=true;  // a value compare, or no frame left: the engine's body
                         if constexpr (Detail) ++n[mode == 0 ? kLeaves : kDeep];
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
@@ -188,6 +461,7 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                 }
                 default: {  // AND, OR, NOR, NAND
                     if (e->kind == kAnd && (At<uint8_t>(node, sdk::rt::CTrigger_owns_map) || At<void*>(node, sdk::rt::CTrigger_map))) {
+                        if constexpr (Trace) proof->bad=true;
                         if constexpr (Detail) ++n[kTooltip];  // evaluated for a tooltip: the engine's body hands the user-data map to the children
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
@@ -198,6 +472,7 @@ __declspec(noinline) uint32_t Run(void* root, void* scope, bool primed) {
                         goto unwind;
                     }
                     if (sp == kDepth) {
+                        if constexpr (Trace) proof->bad=true;
                         if constexpr (Detail) ++n[kDeep];
                         r = ((BodyFn)vt[kSlotBody])(node, scope);
                         goto unwind;
@@ -431,6 +706,24 @@ bool BuildTable(uintptr_t base) {
 
 }  // namespace
 
+// Opinion-only call: definition in RCX, scope in RDX, AL consumed. With
+// profiling off the verified wrapper only forwards its tree to Evaluate.
+// The AND forwarding thunk is a tail call; this is never a primed scope.
+static uint8_t OpinionClause(const void* definition, void* scope) {
+    using namespace opinion78;
+    Window* const w = window;
+    if (!w || !w->allow || !w->valid || w->inClause ||
+        uintptr_t(_ReturnAddress()) != g_base + sdk::site::Opinion78_ClauseCall + sdk::rt::Micro_callLength ||
+        g_mode.load(std::memory_order_relaxed) != 1 || *g_profiler || !scope || !definition)
+        return originalClause(definition, scope);
+    void* const tree = At<void*>(definition, sdk::rt::Opinion78_trigger);
+    if (!tree || At<uintptr_t>(tree, 0) != g_base + sdk::rt::CAndTrigger_vtable)
+        return originalClause(definition, scope);
+    return static_cast<uint8_t>(evaluate(w, uintptr_t(tree), uintptr_t(scope), [&](Proof* proof) {
+        return proof ? Run<false>(tree, scope, false, proof) : Run<false>(tree, scope, false);
+    }));
+}
+
 bool Install(uintptr_t base) {
     g_base = base;
     g_profiler = (const uint8_t*)(base + sdk::glob::g_ScriptProfiler);
@@ -465,7 +758,7 @@ void SetMode(int mode, bool profile) {
 bool Installed() { return g_installed; }
 
 std::string Stats(double ms_per_cycle) {
-    if (!g_installed) return "trigger_eval=unavailable";
+    if (!g_installed) return "trigger_eval=unavailable" + opinion78::VerifyStats();
     const int flags = g_mode.load();
     const int mode = flags & ~kDetail;
     char buf[768];
@@ -490,7 +783,7 @@ std::string Stats(double ms_per_cycle) {
                         g_first_trees[1].load() ? (double)g_first_cycles[1].load() * ms_per_cycle * 1000.0 / (double)g_first_trees[1].load() : 0.0,
                         (unsigned long long)g_first_trees[0].load(), (unsigned long long)g_first_trees[1].load());
     snprintf(buf + len, sizeof buf - len, ")");
-    return std::string(buf);
+    return std::string(buf) + opinion78::VerifyStats();
 }
 
 }  // namespace perf::trigger

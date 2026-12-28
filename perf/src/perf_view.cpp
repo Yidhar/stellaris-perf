@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_view.hpp"
 #include "perf_render.hpp"
 #include "perf_scene.hpp"
@@ -303,6 +304,7 @@ void Install(uintptr_t base) {
     g_base = base;
     g_shared_ready = Same(kSharedCode) && Prepare(g_shared_hooks);
     g_exit_ready = g_shared_ready && Same(kExitCode) && Prepare(g_exit_hooks) && Prepare(g_sync_hook);
+    state::Check(state::Id::Exit, g_exit_ready);
     Log("system_exit_batch: %s", g_exit_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
@@ -320,6 +322,8 @@ void Apply(int exit_batch) {
     ok = Queue(g_sync_hook, exit_batch || g_ships_timed.load()) && ok;
     ok = Queue(g_shared_hooks, exit_batch || g_crafts_shared) && ok;
     const MH_STATUS s = MH_ApplyQueued();
+    if (!ok || s != MH_OK) ::perf::state::Note(::perf::state::Id::Exit, ::perf::state::Level::Locked, "hook_switch");
+    else state::Clear(state::Id::Exit);
     if (!ok || s != MH_OK) Log("system view options: a hook could not be switched (%d)", (int)s);
     g_mode.store(ok && s == MH_OK ? exit_batch : 0);
     applied = exit_batch;

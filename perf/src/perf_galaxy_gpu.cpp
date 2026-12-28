@@ -1,5 +1,7 @@
 #include "galaxy/gpu.hpp"
 #include "galaxy/shaders.hpp"
+#include "perf_retry.hpp"
+#include "perf_fault.hpp"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -237,8 +239,11 @@ class Producer final : public Gpu {
     UINT required = Initial, packed{}, wideMask{};
     uint64_t budget{};
     ULONGLONG nextBudgetCheck{};
-    bool fatal(const char* cause) {
-        if (!shared.fatal.exchange(true)) ReportFailure(cause);
+    bool fatal(const char* cause, bool transient = true) {
+        if (dev && FAILED(dev->GetDeviceRemovedReason()))
+            shared.fail("producer device lost", false);
+        else
+            shared.fail(cause, transient);
         return false;
     }
     // Conservative local-segment charge: all shared textures twice, four
@@ -309,9 +314,10 @@ class Producer final : public Gpu {
         b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
         b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED;
         if (FAILED(dev->CreateBlendState(&bd, &skyBlend))) return false;
-        if (FAILED(dev->CreateComputeShader(sparseBytes.bytes.data(), sparseBytes.bytes.size(), nullptr, &sparse)) ||
-            FAILED(dev->CreateComputeShader(hdrBytes.bytes.data(), hdrBytes.bytes.size(), nullptr, &compress)))
-            return false;
+        HRESULT shader = dev->CreateComputeShader(sparseBytes.bytes.data(), sparseBytes.bytes.size(), nullptr, &sparse);
+        if (SUCCEEDED(shader))
+            shader = dev->CreateComputeShader(hdrBytes.bytes.data(), hdrBytes.bytes.size(), nullptr, &compress);
+        if (FAILED(shader)) return fatal("galaxy compute shader creation", shader == E_OUTOFMEMORY);
         D3D11_BUFFER_DESC d{};
         d.ByteWidth = 16;
         d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -382,16 +388,19 @@ class Producer final : public Gpu {
   public:
     explicit Producer(Shared& pool) : shared(pool) {}
     bool init(IDXGISwapChain* chain) {
-        if (!chain || FAILED(chain->GetDevice(IID_PPV_ARGS(&dev)))) return false;
+        if (!chain) return false;
+        auto hr = chain->GetDevice(IID_PPV_ARGS(&dev));
+        if (FAILED(hr)) return fatal("galaxy source device", !retry::Permanent(hr));
         dev->GetImmediateContext(&ctx);
         if (!ctx) return false;
         ComPtr<Tex> bb;
-        if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&bb)))) return false;
+        hr = chain->GetBuffer(0, IID_PPV_ARGS(&bb));
+        if (FAILED(hr)) return fatal("galaxy source buffer", !retry::Permanent(hr));
         D3D11_TEXTURE2D_DESC d;
         bb->GetDesc(&d);
         if (!dimensions(d, Color) || dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !d.SampleDesc.Count ||
             d.SampleDesc.Count > 8)
-            return false;
+            return fatal("unsupported capture format or feature level", false);
         samples = d.SampleDesc;
         ComPtr<IDXGIDevice> dx;
         ComPtr<IDXGIAdapter> ad;
@@ -401,7 +410,7 @@ class Producer final : public Gpu {
             return false;
         shared.luid = info.AdapterLuid;
         DXGI_QUERY_VIDEO_MEMORY_INFO q{};
-        if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) ||
+        if (perf::fault::On(perf::fault::kPressure) || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) ||
             q.Budget <= q.CurrentUsage + 96 * MiB)
             return fatal("galaxy VRAM budget unavailable");
         // Include room for a retired atlas and driver alignment. Refuse very
@@ -410,11 +419,12 @@ class Producer final : public Gpu {
         budget = std::min<uint64_t>(q.Budget - q.CurrentUsage - 96 * MiB, cap);
         nextBudgetCheck = GetTickCount64() + 2000;
         if (!fits(Initial, 0)) return fatal("galaxy initial VRAM budget");
-        if (!initStages()) return fatal("galaxy capture resources or shader build");
+        if (!initStages()) return fatal("galaxy capture resources");
         return true;
     }
     bool Matches(void* context) const override { return context == ctx.Get(); }
     bool WithinBudget() override {
+        if (perf::fault::On(perf::fault::kPressure)) return fatal("galaxy local VRAM pressure");
         // Global adapter pressure can change after loading a mod or another
         // application. Only query it periodically, never per draw or in Poll.
         auto tick = GetTickCount64();
@@ -440,8 +450,9 @@ class Producer final : public Gpu {
         if (current != slot || slot < 0 || world || fault) return false;
         if (pass == Pass::Other) return true;
         if (pass == Pass::Restore) {
-            if (!scene || !chain || !transmission.view || FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
-                return false;
+            if (!scene || !chain || !transmission.view) return false;
+            auto hr = chain->GetBuffer(0, IID_PPV_ARGS(&back));
+            if (FAILED(hr)) return fatal("galaxy back buffer", !retry::Permanent(hr));
             D3D11_TEXTURE2D_DESC d;
             back->GetDesc(&d);
             if (!dimensions(d, Color) || d.SampleDesc.Count != samples.Count ||
@@ -661,11 +672,17 @@ class Producer final : public Gpu {
         BOOL complete = FALSE;
         HRESULT hr = ctx->GetData(r.event.Get(), &complete, sizeof complete, D3D11_ASYNC_GETDATA_DONOTFLUSH);
         if (hr == S_FALSE) return -1;
-        if (FAILED(hr) || !complete) return 2048;
+        if (FAILED(hr) || !complete) {
+            fatal("GPU publication event", !retry::Permanent(hr));
+            return 2048;
+        }
         D3D11_MAPPED_SUBRESOURCE m{};
         hr = ctx->Map(r.metadata.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return -1;
-        if (FAILED(hr)) return 2048;
+        if (FAILED(hr)) {
+            fatal("GPU metadata read", !retry::Permanent(hr));
+            return 2048;
+        }
         UINT values[2];
         std::memcpy(values, m.pData, sizeof values);
         ctx->Unmap(r.metadata.Get(), 0);
@@ -680,9 +697,11 @@ class Producer final : public Gpu {
 };
 } // namespace
 
-bool PrepareCompute() noexcept {
-    return sparseBytes.prepare(SparseSource, sizeof(SparseSource) - 1, "pack", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3) &&
-           hdrBytes.prepare(HdrSource, sizeof(HdrSource) - 1, "pack", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
+HRESULT PrepareCompute() noexcept {
+    if (!sparseBytes.prepare(SparseSource, sizeof(SparseSource) - 1, "pack", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
+        return sparseBytes.result;
+    hdrBytes.prepare(HdrSource, sizeof(HdrSource) - 1, "pack", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
+    return hdrBytes.result;
 }
 
 std::unique_ptr<Gpu> Gpu::Create(Shared& s, IDXGISwapChain* chain) {

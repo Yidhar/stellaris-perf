@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_nodes.hpp"
 #include "perf_hooks.hpp"
 #include "perf_engine.hpp"
@@ -317,7 +318,10 @@ GateRow* FindGate(const void* node, bool create) {
             if (expected == key) return &g;
         }
     }
-    if (create) g_gate_overflow.fetch_add(1, std::memory_order_relaxed);
+    if (create) {
+        g_gate_overflow.fetch_add(1, std::memory_order_relaxed);
+        state::Note(state::Id::NodesGate, state::Level::Partial, "address_probes_16");
+    }
     return nullptr;
 }
 
@@ -643,6 +647,7 @@ void LearnDoCall(const void* node) {
     for (;;) {
         const int k = g_docall_n.load(std::memory_order_acquire);
         if (k >= kMaxDoCall) {
+            state::Note(state::Id::NodeLimit, state::Level::Partial, "delegates_48");
             g_docall_overflow.fetch_add(1, std::memory_order_relaxed);
             return;
         }
@@ -783,10 +788,12 @@ void InstallDoCalls() {
         if (d.installed.load(std::memory_order_relaxed)) continue;
         const uintptr_t fn = d.fn.load(std::memory_order_relaxed);
         if (!fn) continue;
-        if (MH_CreateHook((LPVOID)fn, (LPVOID)kStubs[i], (LPVOID*)&d.orig) == MH_OK && MH_EnableHook((LPVOID)fn) == MH_OK) {
+        const bool created = MH_CreateHook((LPVOID)fn, (LPVOID)kStubs[i], (LPVOID*)&d.orig) == MH_OK;
+        if (created && MH_EnableHook((LPVOID)fn) == MH_OK) {
             d.installed.store(true, std::memory_order_release);
             Log("node_trace: hooked the rebuild delegate of category %d at RVA 0x%llX", d.cat.load(), (unsigned long long)(fn - g_base));
         } else {
+            state::Note(state::Id::NodesDelegate, state::Level::Partial, created ? "delegate_enable" : "delegate_create");
             Log("node_trace: could not hook the rebuild delegate of category %d at RVA 0x%llX", d.cat.load(), (unsigned long long)(fn - g_base));
             d.installed.store(true, std::memory_order_release);  // do not retry
             d.fn.store(1, std::memory_order_relaxed);
@@ -847,6 +854,7 @@ bool Install(uintptr_t base) {
         }
         g_gate_sites[i] = base + kGateCalls[i] + 5;
     }
+    state::Check(state::Id::NodeInstall, gate, "invalidate_sites");
     g_gate_ok = gate;
     if (gate) Log("nodes: the country and relay node cascades gated at their 3 call sites (modifier_cascade_gate)");
     return true;

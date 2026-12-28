@@ -4,6 +4,7 @@
 // Each detour gives the answer its engine function gives, by a shorter road; anything it does not recognise (a layout
 // outside the expected bounds, a text with a zero byte in it) goes to the engine's function untouched. The verify modes
 // run both and count differences.
+#include "perf_state.hpp"
 #include "perf_startup.hpp"
 #include "perf_tweaks.hpp"
 
@@ -576,6 +577,7 @@ bool Install(uintptr_t base) {
     } else {
         Log("startup: CString::ReplaceAll is not what it was; its single pass is unavailable");
     }
+    state::Check(state::Id::Reader, g_trait_installed && g_static_installed && g_process_installed && g_replace_all_installed && g_rebuild_installed, "script_sites", state::Level::Partial);
     Log("startup: trait hash %s, static modifier hash %s, argument substitution %s, ReplaceAll %s, lexer names %s",
         g_trait_installed ? "hooked" : "unavailable", g_static_installed ? "hooked" : "unavailable",
         g_process_installed ? "hooked" : "unavailable", g_replace_all_installed ? "hooked" : "unavailable",

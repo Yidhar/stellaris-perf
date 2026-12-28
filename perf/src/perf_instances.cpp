@@ -2,6 +2,7 @@
 #include "perf_exhaust.hpp"
 #include "perf_fault.hpp"
 #include "perf_instanced_shader.hpp"
+#include "perf_mesh_retry.hpp"
 #include "perf_pool.hpp"
 #include "perf_scene.hpp"
 #include "perf_fleet.hpp"
@@ -120,7 +121,8 @@ DrawFn g_draw;
 
 std::atomic<int> g_mode{0};
 std::atomic<bool> g_inside{false}, g_stop{false};
-bool g_ready = false, g_hooked = false;
+std::atomic<bool> g_ready{false};
+mesh_retry::Pass g_pass_owner;        // only changed by the settings worker
 bool g_taken = false;   // our functions are in the engine's table
 
 Address g_object_buffer = 0;           // the engine's constant buffer for one object
@@ -131,9 +133,10 @@ ID3D11DeviceContext* g_context = nullptr;    // held through g_context1
 ID3D11DeviceContext1* g_context1 = nullptr;
 unsigned g_devices = 0;                // counts them: shaders belong to one
 bool g_offsets = false;                // this device binds parts of a constant buffer
+mesh_retry::Device g_device_probe;
 int g_failures = 0;                    // in a row
 
-enum State { kUnknown, kBuilding, kReady, kRefused };
+enum State { kUnknown, kBuilding, kReady, kRefused, kRetryThread };
 struct Program {
     std::atomic<int> state{kUnknown};
     ID3D11VertexShader* vs = nullptr;
@@ -141,9 +144,11 @@ struct Program {
     unsigned seen = ~0u;               // g_text_serial when the engine's shaders were last looked at
     Address engine_vs = 0, engine_ps = 0;
     unsigned vs_serial = 0, ps_serial = 0, device = 0;
+    resource::Retry start;             // game thread; the compiler never touches this
 };
 std::unordered_map<Address, Program> g_programs;   // never shrinks: a compiling thread points into it
 std::atomic<int> g_building{0};
+mesh_retry::Starts g_starts_pending;
 
 Address g_program = 0;                 // the engine's program in effect
 Program* g_variant = nullptr;
@@ -403,6 +408,7 @@ DWORD WINAPI Build(void* p) {
                     !g_stop &&
                     MakeShaderFrom(j->ps, true, j->flags, &j->to->ps, [&](const void* c, size_t n, ID3D11PixelShader** o) { return j->device->CreatePixelShader(c, n, nullptr, o); }, cached_ps, why);
     (ok ? g_total.ready : g_total.refused)++;
+    if (!ok && !g_stop) state::Note(state::Id::MeshPair, state::Level::Partial, "shader_build");
     if (ok) (cached_vs && cached_ps ? g_total.cached : g_total.compiled)++;
     Log("mesh_instances: shader pair %s after %llu ms%s%s", ok ? cached_vs && cached_ps ? "read from disk" : "compiled" : "stays the engine's", GetTickCount64() - t, why.empty() ? "" : ": ", why.c_str());
     j->to->state.store(ok ? kReady : kRefused, std::memory_order_release);
@@ -417,7 +423,8 @@ void Forget(Program& q) {   // not while it is being built
     q.vs = nullptr, q.ps = nullptr;
     const int was = q.state.load(std::memory_order_relaxed);
     if (was == kReady) g_total.ready--;   // the statistics tell how it is now
-    if (was == kRefused) g_total.refused--;
+    if (was == kRefused && --g_total.refused == 0) state::Clear(state::Id::MeshPair);
+    g_starts_pending.finish(q.start);
     q.state.store(kUnknown, std::memory_order_relaxed);
 }
 void Prepare(Address program, Program& q) {
@@ -427,8 +434,10 @@ void Prepare(Address program, Program& q) {
     q.vs_serial = v.serial, q.ps_serial = p.serial, q.device = g_devices;
     if (!v.serial || !p.serial) Missed();
     if (v.source.empty() || p.source.empty()) {
+        g_starts_pending.finish(q.start);
         q.state = kRefused;
         g_total.refused++;
+        state::Note(state::Id::MeshPair, state::Level::Partial, v.serial && p.serial ? "shader_format" : "shader_text");
         Log("mesh_instances: a shader pair stays the engine's: %s", v.serial && p.serial ? "its text is of another form" : "its text was not seen");
         return;
     }
@@ -438,15 +447,25 @@ void Prepare(Address program, Program& q) {
     Job* job = new Job{&q, v.source, p.source, (UINT)At<int>(g_base, sdk::glob::Mesh_CompileFlags), g_device};
     const HANDLE h = CreateThread(nullptr, 0, &Build, job, 0, nullptr);
     if (h) {
+        g_starts_pending.finish(q.start);
         SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL);
         CloseHandle(h);
         return;
     }
+    const auto error = GetLastError();
     g_device->Release();
     delete job;
-    q.state = kRefused;
-    g_total.refused++;
     g_building--;
+    const auto now = GetTickCount64();
+    if (g_starts_pending.failed(q.start, now)) {
+        q.state = kRetryThread;
+        Log("mesh_instances: shader thread failed (%lu); retry %u in %llu ms on demand",
+            error, q.start.failures(), q.start.until() - now);
+    } else {
+        q.state = kRefused;
+        g_total.refused++;
+        Log("mesh_instances: shader thread failed (%lu), retry limit for this pair", error);
+    }
 }
 void ProgramHook(Address c, Address program) {
     Flush(c), EngineShaders();
@@ -462,7 +481,13 @@ void ProgramHook(Address c, Address program) {
             else if (state == kBuilding) g_variant = nullptr;   // built for others: looked at again when it is done
             else Forget(*q);
         }
-        if (g_variant && q->state.load(std::memory_order_relaxed) == kUnknown) q->seen = serial, Prepare(program, *q);
+        if (g_variant) {
+            const auto s = q->state.load(std::memory_order_relaxed);
+            if (s == kUnknown || (s == kRetryThread && q->start.due(GetTickCount64()))) {
+                q->seen = serial;
+                Prepare(program, *q);
+            }
+        }
     }
     g_set_program(c, program);
 }
@@ -504,29 +529,38 @@ void Failed(const char* what) {
     Add(g_total.fallbacks, 1);
     if (g_failures++ == 0) Log("mesh_instances: %s; the engine draws", what);
     if (g_failures == kGiveUp) Log("mesh_instances: %d failures in a row, tried again every ten seconds from now on", kGiveUp);
-    if (g_failures >= kGiveUp) g_rest = GetTickCount64() + 10000;
+    if (g_failures >= kGiveUp) {
+        state::Note(state::Id::MeshRest, state::Level::Waiting, what);
+        g_rest = GetTickCount64() + 10000;
+    }
 }
 bool Device(Address self) {
     const auto of = (Address (*)(Address))(At<Address>(g_base, sdk::glob::View_ContextSlot));
     auto* c = (ID3D11DeviceContext*)((Address (*)(Address))(g_base + sdk::fn::Mesh_Context))(of(At<Address>(self, sdk::rt::ViewRenderer_context)));
-    if (c && c != g_context && g_context1 && scene::Real(c) == scene::Real(g_context)) {   // the same one, now recorded or no longer
-        g_context1->Release(), g_context1 = nullptr, g_context = c;
-        c->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&g_context1);
-    }
-    if (c != g_context) {
-        if (g_large) g_large->Release();
+    void* const real = c ? scene::Real(c) : nullptr;
+    const bool new_generation = g_device_probe.change(real);
+    if (c != g_context || new_generation) {
         if (g_context1) g_context1->Release();
-        g_large = nullptr, g_large_bytes = 0, g_context1 = nullptr, g_offsets = false;
-        g_context = c, g_device = nullptr, ++g_devices;
-        if (!c) return false;
-        c->GetDevice(&g_device);
-        D3D11_FEATURE_DATA_D3D11_OPTIONS o{};
-        if (g_device) {
-            g_offsets = SUCCEEDED(g_device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof o)) && o.ConstantBufferOffsetting &&
-                        SUCCEEDED(c->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&g_context1)) && g_context1;
-            g_device->Release();   // the context holds it
+        g_context1 = nullptr, g_offsets = false, g_device = nullptr, g_context = c;
+        // A wrapper change requires a fresh Context1, not a new shader
+        // generation or a fresh retry budget. A missing context is no probe.
+        if (!real || new_generation) {
+            if (g_large) g_large->Release();
+            g_large = nullptr, g_large_bytes = 0;
         }
-        Log("mesh_instances: %s", g_offsets ? "the device binds constant buffers by offset" : "no constant buffer offsets (Direct3D 11.1): the engine draws");
+        if (new_generation) ++g_devices;
+    }
+    if (!real) return false;
+    if (!g_offsets) {
+        const auto now = GetTickCount64();
+        if (!g_device_probe.due(now)) return false;
+        g_offsets = g_device_probe.probe(c, g_device, g_context1, now);
+        if (g_offsets) Log("mesh_instances: the device binds constant buffers by offset");
+        else if (g_device_probe.refused)
+            Log("mesh_instances: device %s; native until the context changes",
+                g_device_probe.retry.exhausted() ? "retry limit" : "has no usable constant buffer offsets");
+        else Log("mesh_instances: device query failed; retry %u in %llu ms on demand",
+                 g_device_probe.retry.failures(), g_device_probe.retry.until() - now);
     }
     return g_offsets && !fault::On(fault::kOffsets);
 }
@@ -649,7 +683,10 @@ bool Pass(Address self, Address camera, int pass, char a, char alpha, Address li
     g_context->Unmap(g_large, 0);
     Add(g_total.fill, __rdtsc() - t);
     if (!filled) return Failed("an object could not be read"), false;
-    if (g_failures >= kGiveUp) Log("mesh_instances: drawing again");
+    if (g_failures >= kGiveUp) {
+        state::Clear(state::Id::MeshRest);
+        Log("mesh_instances: drawing again");
+    }
     g_failures = 0;
     Add(g_total.passes, 1), Add(g_total.objects, places);
     // the engine walks a list with the first object of each run only, and sets the states for those
@@ -753,6 +790,7 @@ bool Enable(Address rva) { return MH_EnableHook((void*)(g_base + rva)) == MH_OK;
 void InstallEarly(uintptr_t base) {
     g_base = base;
     if (!Same()) {
+        state::Note(state::Id::MeshPass, state::Level::Locked, "engine_layout");
         Log("mesh_instances: unavailable (engine code differs)");
         return;
     }
@@ -761,6 +799,7 @@ void InstallEarly(uintptr_t base) {
     for (const Entry& e : kTable) *e.original = (void*)(base + e.engine);
     g_ready = Hook(sdk::fn::Mesh_MakeVertexShader, (void*)&MakeVsHook, (void**)&g_make_vs) && Hook(sdk::fn::Mesh_MakePixelShader, (void*)&MakePsHook, (void**)&g_make_ps) &&
               Hook(sdk::fn::Mesh_Pass, (void*)&PassHook, (void**)&g_pass) && Enable(sdk::fn::Mesh_MakeVertexShader) && Enable(sdk::fn::Mesh_MakePixelShader);
+    if (!g_ready) state::Note(state::Id::MeshPass, state::Level::Locked, "hook_install");
     Log("mesh_instances: %s", g_ready ? "engine code verified, the texts of the shaders are kept" : "unavailable (a hook failed)");
 }
 
@@ -825,33 +864,39 @@ void OnAppUpdate(bool needed) {
     exhaust::Anew();
 }
 
-bool WatchPass() {
-    if (!g_ready || g_stop) return false;
-    if (g_hooked) return true;
+static bool SwitchPass(bool on) {
+    if (!on) return MH_DisableHook((void*)(g_base + sdk::fn::Mesh_Pass)) == MH_OK;
     MEMORY_BASIC_INFORMATION m{};
     VirtualQuery((void*)(g_base + sdk::glob::Mesh_UploadSlot), &m, sizeof m);
-    g_hooked = (m.Protect == PAGE_READWRITE || m.Protect == PAGE_WRITECOPY) && Enable(sdk::fn::Mesh_Pass);
-    return g_hooked;
+    return (m.Protect == PAGE_READWRITE || m.Protect == PAGE_WRITECOPY) && Enable(sdk::fn::Mesh_Pass);
 }
 
-void Apply(int mode) {
-    if (!g_ready || g_stop || mode < 0 || mode > 2 || fault::On(fault::kLayout)) mode = 0;
-    if (mode == g_mode.load()) return;
-    if (!mode && g_hooked) {
-        if (MH_DisableHook((void*)(g_base + sdk::fn::Mesh_Pass)) == MH_OK) g_hooked = false;
-        else Log("mesh_instances: pass hook could not be disabled");
-    }
-    static bool trimmed = false;
-    if (mode && !trimmed) {
-        trimmed = true;
-        if (!WatchPass()) {
-            g_ready = false;
+bool WatchPass() {
+    return g_ready && !g_stop && g_pass_owner.sync(false, true, SwitchPass);
+}
+
+void Apply(int mode, bool turretPass) {
+    if (!g_ready || g_stop) return;
+    if (mode < 0 || mode > 2 || fault::On(fault::kLayout)) mode = 0;
+    // The turret store may still own live tables during a shutdown request.
+    // Its actual owner bit, not the requested setting, keeps the pass alive.
+    if (!g_pass_owner.sync(mode != 0, turretPass, SwitchPass)) {
+        if (mode) {
+            if (g_pass_owner.locked) g_ready = false;  // preserve the initial installation lock
+            g_mode.store(0);
             Log("mesh_instances: the pass could not be hooked, left off");
             return;
         }
+        Log("mesh_instances: pass hook could not be disabled");
+    }
+    if (g_pass_owner.trim(mode != 0)) {
         if (const int gone = Shaders().Trim(64 << 20)) Log("mesh_instances: %d old files removed from the shader cache", gone);
     }
-    if (!g_mode.load()) g_failures = 0;
+    if (mode == g_mode.load()) return;
+    if (!g_mode.load()) {
+        g_failures = 0;
+        state::Clear(state::Id::MeshRest);
+    }
     g_mode.store(mode);   // from the next pass on; nothing has to be handed back
 }
 

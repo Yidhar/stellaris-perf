@@ -31,6 +31,7 @@ bool BuildScopeKey(const void* scope, ScopeKey* key);
 void* RegisterTable(size_t bytes);
 // The caches' generation: it moves when the game date changes (checked after every tick) and when a setting changes.
 uint64_t Generation();
+void PrepareDecision(int level);
 void PrepareSensorStorm(int mode);
 
 // Runtime performance tweaks (config\stellaris_perf.ini of the plugin folder):
@@ -94,6 +95,8 @@ struct Settings {
     // has_*_flag: 0 = the game's scan, 1 = SSE2 scan of the same ids (same answer), 2 = verify
     // (the game answers, the SSE2 scan runs too and mismatches are counted)
     int flag_simd = 1;
+    int variable_names = 1; // 0 native, 1 separate 32-bit variable names, 2 check by spelling
+    bool name_id_guard = true; // startup only: never let unresolved script names overwrite one another
     // Daily flag expiry: skip containers without a timed flag (the game changes nothing there).
     bool flag_expiry_skip = true;
     // Times every call of the hooked functions whose cache is off, split into the main thread and
@@ -116,6 +119,7 @@ struct Settings {
     int sim_prefetch_post = 8;
     int sim_prefetch_planet = 4;
     int sim_prefetch_aura = 16;
+    int sim_prefetch_sail = 1;
     int sim_prefetch_ship_deep = 1;
     // Fleet daily update: an array nobody reads is not filled and a leader lookup whose result is
     // dropped is not made (two one-byte code patches, restored when off)
@@ -169,14 +173,23 @@ struct Settings {
     // Script triggers: a tree is evaluated by one loop that calls the leaves directly and asks the scope's IsValid
     // once, instead of the engine's Evaluate / IsScopeOk / ActualEvaluate calls per node (perf_trigger.hpp); same
     // results. 0 off, 1 on, 2 verify (every tree also evaluated by the engine, the answers compared)
+    int opinion_prefix = 1;
     int trigger_eval = 1;
     int gateway_index = 1;   // 0 native, 1 search-local inverse ranks, 2 verify and return native
     int gateway_profile = 0; // 1 histograms, 2 also record border queries
+    int star_sources = 1;
+    int military_border_sources = 1;
+    int failed_path_proof = 1;
+    int fleet_sources = 1;
+    int bypass_access_once = 1;
+    int decision_prefix = 1;
     int border_sources = 1;  // 0 native, 1 share settled prefixes in a border pair, 2 verify
     int design_static = 1;
     int design_profile = 0;
     // Component and factor caches per top-level Create or separate Populate, including AI. 0 off, 1 on, 2 verify.
     int design_batch = 1;
+    int ship_override_span = 1;  // borrow component pointers in the daily leader check; 2 verifies
+    int design_defaults_parallel = 1;
     int market_rule_once = 1;  // only a proven country predicate inside one Candidates pass
     int species_scratch_fill = 1;
     int modifier_scan_simd = 1;
@@ -200,6 +213,7 @@ struct Settings {
     bool galaxy_decouple = true;
     int galaxy_keyframe_hz = 10;
     bool galaxy_profile = false;
+    int galaxy_pin_batch = 1;
     // The inside of a system is drawn by a thread of the plugin, at the display's own rate (perf_scene.hpp)
     bool scene_thread = true;
     bool scene_pause_idle = true;

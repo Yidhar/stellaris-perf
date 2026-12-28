@@ -1,4 +1,6 @@
+#include "perf_state.hpp"
 #include "perf_ai.hpp"
+#include "perf_default_fitting.hpp"
 #include "perf_autodesign.hpp"
 #include "perf_frame_wait.hpp"
 #include "perf_hooks.hpp"
@@ -73,6 +75,12 @@ std::atomic<uint64_t> g_phase_cycles{ 0 }, g_sum_cycles{ 0 }, g_max_cycles{ 0 },
 std::atomic<int> g_inflight{ 0 }, g_max_inflight{ 0 };
 uint64_t g_tsc_per_ms = 0;
 std::atomic<uint32_t> g_generation{ 0 };   // bumped when a phase starts
+thread_local uintptr_t active_ai{};
+struct ActiveAI {
+    uintptr_t before;
+    explicit ActiveAI(void* p):before(active_ai){active_ai=uintptr_t(p);}
+    ~ActiveAI(){active_ai=before;}
+};
 thread_local bool t_in_update = false;     // this thread is inside a country's update of the current phase
 uint64_t g_phase_t0 = 0;
 int g_timelines_logged = 0;
@@ -87,9 +95,10 @@ Fn OrigOf(void* fn) {
 }
 
 uint64_t UpdateDetour(void* self, void* b, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
+    if (g_phase.load(std::memory_order_relaxed)) default_fitting::NoteWorker();
     if (g_phase.load(std::memory_order_acquire) && !g_on.load(std::memory_order_relaxed) && !frame_wait::enabled.load(std::memory_order_relaxed)) {
         const Fn orig = OrigOf(SlotFn(self));
-        if (orig) { const bool old_in=t_in_update; t_in_update = true; const uint64_t r = orig(self,b,c,d,e,f,g,h); t_in_update = old_in; return r; }
+        if (orig) { const bool old_in=t_in_update; t_in_update = true; ActiveAI active(self); const uint64_t r = orig(self,b,c,d,e,f,g,h); t_in_update = old_in; return r; }
     }
     if (g_phase.load(std::memory_order_acquire)) {
         int i = -1;
@@ -122,6 +131,7 @@ uint64_t UpdateDetour(void* self, void* b, void* c, void* d, uint64_t e, uint64_
                 }
                 const bool old_in=t_in_update;
                 t_in_update = true;
+                ActiveAI active(obj);
                 const uint64_t r = orig(obj, b, c, d, e, f, g, h);
                 t_in_update = old_in;
                 if (shared) InterlockedExchange((volatile LONG*)&shared->ai_heavy_active, 0);
@@ -158,10 +168,14 @@ void HookClasses(void* const* arr, int n) {
         if (!arr[i]) continue;
         void* fn = SlotFn(arr[i]);
         if (OrigOf(fn)) continue;
-        if (g_ntargets == kMaxTargets) return;
+        if (g_ntargets == kMaxTargets) {
+            state::Note(state::Id::AiLimit, state::Level::Partial, "class_limit_8");
+            return;
+        }
         Target& t = g_targets[g_ntargets];
         t.fn = fn;
         if (MH_CreateHook(fn, (LPVOID)&UpdateDetour, (LPVOID*)&t.orig) != MH_OK || MH_EnableHook(fn) != MH_OK) {
+            state::Note(state::Id::AiClass, state::Level::Partial, "class_hook");
             Log("ai: could not hook the per-country update at RVA 0x%llX (vtable 0x%llX)", (unsigned long long)((uintptr_t)fn - g_base),
                 (unsigned long long)((uintptr_t)*(void* const*)arr[i] - g_base));
             t.fn = nullptr;
@@ -176,11 +190,7 @@ void HookClasses(void* const* arr, int n) {
 uint64_t ParallelDetour(void* arr_, void* n_, void* c, void* d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
     void* const* arr = (void* const*)arr_;
     const int n = (int)(intptr_t)n_;
-    const bool functional = g_on.load(std::memory_order_relaxed) ||
-                            frame_wait::enabled.load(std::memory_order_relaxed) ||
-                            g_nested_inline.load(std::memory_order_relaxed) || weight::Enabled() ||
-                            weight::DesignMode() == 2 || autodesign::NeedsAiContext();
-    if (!functional) return g_orig_parallel(arr_, n_, c, d, e, f, g, h);
+    if (!ContextEnabled()) return g_orig_parallel(arr_, n_, c, d, e, f, g, h);
     if (n <= 0 || n > kMaxCountries || g_phase.load(std::memory_order_relaxed)) return g_orig_parallel(arr_, n_, c, d, e, f, g, h);
     HookClasses(arr, n);
     g_arr = arr;
@@ -273,6 +283,7 @@ bool Install(uintptr_t base) {
     {
         const LPVOID ctor = (LPVOID)(base + kRvaDescriptorCtor);
         if (MH_CreateHook(ctor, (LPVOID)&DescriptorDetour, (LPVOID*)&g_orig_descriptor) != MH_OK || perf::EnableHook(ctor) != MH_OK) {
+            state::Note(state::Id::Nested, state::Level::Locked, "constructor");
             Log("ai: could not hook CPdxParallelForDescriptor's constructor; ai_nested_inline unavailable");
         } else {
             g_descriptor_hooked = true;
@@ -292,6 +303,14 @@ void SetEnabled(bool on) {
     if (g_on.exchange(on) != on) Log("ai_parallel_lpt=%d", on ? 1 : 0);
 }
 
+bool ContextEnabled() noexcept {
+    return g_on.load(std::memory_order_relaxed) ||
+           frame_wait::enabled.load(std::memory_order_relaxed) ||
+           g_nested_inline.load(std::memory_order_relaxed) || weight::Enabled() ||
+           weight::DesignMode() == 2 || autodesign::NeedsAiContext() || default_fitting::requested.load()!=0;
+}
+
+uintptr_t CountryObject(){return active_ai;}
 bool InCountryUpdate() { return t_in_update; }
 uint32_t PhaseGeneration() { return g_generation.load(std::memory_order_acquire); }
 

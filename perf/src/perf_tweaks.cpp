@@ -1,6 +1,11 @@
+#include "perf_opinion_prefix.hpp"
+#include "perf_state.hpp"
 #include "perf_sim_prefetch.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_hooks.hpp"
+#include "perf_name_ids.hpp"
+#include "perf_name_wide.hpp"
+#include "perf_ship_override_span.hpp"
 #include "perf_engine.hpp"
 #include "perf_shared.hpp"
 #include "perf_phase.hpp"
@@ -28,6 +33,7 @@
 #include "perf_frame_wait.hpp"
 #include "perf_autodesign.hpp"
 #include "perf_galaxy.hpp"
+#include "galaxy/pins.hpp"
 #include "perf_sim_passes.hpp"
 #include "perf_scene.hpp"
 #include "perf_micro.hpp"
@@ -414,6 +420,8 @@ uint32_t ReadGameDay() {
     }
 }
 
+#include "decision_prefix.hpp"
+
 // ---- fleet manager: fleet military power while the window updates ---------------------------
 
 // CFleetManagerFleetTemplateGridEntry::Update formats every visible template's power each frame,
@@ -516,13 +524,22 @@ void HandleTurnTickDetour(void* game_state, void* commands) {
             if (scope_want) MH_QueueEnableHook((void*)(g_base + rva));
             else MH_QueueDisableHook((void*)(g_base + rva));
         }
-        if (MH_ApplyQueued() == MH_OK) g_scope_active.store(scope_want, std::memory_order_release);
+        if (MH_ApplyQueued() == MH_OK) {
+            g_scope_active.store(scope_want, std::memory_order_release);
+            state::Clear(state::Id::ScopeSwitch);
+        } else if (state::Read(state::Id::ScopeSwitch).level == state::Level::Normal)
+            state::Note(state::Id::ScopeSwitch,state::Level::Waiting,"scope_transition");
     }
     colony::ApplyDiagnosticHooksAtTick();
     autodesign::SyncAvailableAtTick();
+    autodesign::SyncDefaultsAtTick();
     g_in_tick.fetch_add(1);
     g_main_tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
     SyncPasses();
+    state::Dependency(state::Id::ScriptProfiler,
+                      !*reinterpret_cast<const uint8_t*>(g_base + sdk::glob::g_ScriptProfiler), "script_profiler");
+    opinion78::Begin();
+    ship_override_span::Begin();
     sim_prefetch::Begin();
     combat::Sync();  // the worker threads are idle between ticks: the only safe moment to change code they run
     render::TickBegin();
@@ -541,6 +558,7 @@ void HandleTurnTickDetour(void* game_state, void* commands) {
     g_ticks_done.fetch_add(1);
     g_in_tick.fetch_sub(1);
     const uint32_t day = ReadGameDay();
+    ship_override_span::End();
     // a profile switched on before a game was loaded (DLL injected at the main menu) starts now
     sim_prefetch::End();
     if (g_profile_day0 == 0) g_profile_day0 = day;
@@ -557,6 +575,8 @@ int CalcOpinionDetour(const void* country, const void* other, void* reason) {
         if (g_profile.load(std::memory_order_relaxed)) {
             return Timed(t_opinion_prof, g_opinion_prof, [&] { return g_orig_opinion(country, other, reason); });
         }
+        if (auto* w = opinion78::window)
+            return opinion78::directed(w, uintptr_t(_ReturnAddress()), g_orig_opinion, country, other, reason);
         return g_orig_opinion(country, other, reason);
     }
     LocalCounts& counts = t_opinion_counts;
@@ -809,6 +829,7 @@ bool RuleName(int index, char* out, size_t cap) {
 }
 
 #include "perf_sensor_storm.hpp"
+bool prepareDecision = false;
 bool sensorPrepared = false, sensorInstalled = false;
 
 void DumpRuleProfile() {
@@ -1263,6 +1284,8 @@ void ManagerUpdateDetour(void* mgr) {
     if (g_rank_mgr != mgr) {
         g_rank_mgr = mgr;
         g_rank_ok = BuildCategoryRanks(m);
+        if (g_rank_ok) state::Clear(state::Id::Flush);
+        else state::Note(state::Id::Flush, state::Level::Locked, "category_order");
         Log("modifier flush: category order %s", g_rank_ok ? "built" : "FAILED the check; fast path off");
     }
     if (!g_rank_ok) return FullFlush(mgr, 3);
@@ -1431,10 +1454,12 @@ void SetShipChunk(int chunk) {
     else memcpy(to + 1, &chunk, 4);
     if (PatchCode(site, g_grain_now, to, 5)) {
         memcpy(g_grain_now, to, 5);
+        state::Clear(state::Id::Chunk);
         g_grain_chunk = chunk;
         if (chunk) Log("ship parallel-for: %d ship%s per chunk", chunk, chunk == 1 ? "" : "s");
         else Log("ship parallel-for: the engine's chunk size");
     } else {
+        state::Note(state::Id::Chunk, state::Level::Locked, "patch_failed");
         Log("ship parallel-for chunk size: bytes at 0x%llX did not match, left alone", (unsigned long long)site);
     }
 }
@@ -1466,6 +1491,7 @@ void SetFleetDailyDeadCode(bool on) {
             g_dead_array_patched = on;
             Log("fleet daily update: the unread ship array is %s", on ? "skipped" : "filled again");
         } else {
+            state::Note(state::Id::Dead, state::Level::Partial, "ship_array");
             Log("fleet daily update: the ship array function at 0x%llX was left alone", (unsigned long long)entry);
         }
     }
@@ -1474,6 +1500,7 @@ void SetFleetDailyDeadCode(bool on) {
             g_dead_leader_patched = on;
             Log("fleet daily update: the unused leader lookup is %s", on ? "skipped" : "made again");
         } else {
+            state::Note(state::Id::Dead, state::Level::Partial, "leader_branch");
             Log("fleet daily update: the byte at 0x%llX did not match, left alone", (unsigned long long)branch);
         }
     }
@@ -1556,6 +1583,8 @@ void* GetScopeDetour(const void* target, void* out_scope, const void* in_scope, 
 
 uint16_t* GetDynamicFlagDetour(uint16_t* out, void* scope, const void* target, const void* base, const void* where,
                                bool log) {
+    if (name_ids::wide::Active())
+        return name_ids::wide::DynamicGet(g_orig_dyn_flag, (uintptr_t)_ReturnAddress(), out, scope, target, base, where, log);
     if (!g_scope_profile.load(std::memory_order_relaxed)) return g_orig_dyn_flag(out, scope, target, base, where, log);
     const int main = GetCurrentThreadId() == g_main_tid.load(std::memory_order_relaxed) ? 1 : 0;
     const uint64_t t0 = __rdtsc();
@@ -1635,6 +1664,7 @@ bool ExeMatchesSdk(uintptr_t base) {
 
 } // namespace
 
+void PrepareDecision(int level) { prepareDecision = level == 1 || level == 2; }
 void PrepareSensorStorm(int mode) { sensorPrepared = mode == 1 || mode == 2; }
 
 bool Install(uintptr_t base) {
@@ -1654,6 +1684,7 @@ bool Install(uintptr_t base) {
     // the rest is queued and enabled at the end with one thread suspension (perf_hooks.hpp)
     t_hook_batch = true;
     t_hook_queued = 0;
+    galaxy::pins::Install(base);
     if (sensorPrepared) sensorInstalled = sensor_storm::Install(base);
     bool ok = Hook(base + sdk::fn::CGameState_HandleTurnTick, (void*)&HandleTurnTickDetour,
                    (void**)&g_orig_turn_tick, "CGameState::HandleTurnTick");
@@ -1682,27 +1713,29 @@ bool Install(uintptr_t base) {
     ok = Hook(base + sdk::fn::GetDynamicFlag, (void*)&GetDynamicFlagDetour, (void**)&g_orig_dyn_flag, "GetDynamicFlag") && ok;
     g_scope_targets[0] = sdk::fn::CEventTarget_GetScope;
     g_scope_targets[1] = sdk::fn::CEventScope_Copy;
-    g_scope_targets[2] = sdk::fn::GetDynamicFlag;
+    g_scope_targets[2] = name_ids::wide::Requested() ? 0 : sdk::fn::GetDynamicFlag;
     for (auto rva : g_scope_targets) if (rva) MH_QueueDisableHook((void*)(base + rva));
     g_installed = ok;
     if (ok) {  // not essential: without them only these optimizations are missing
         g_fv_hooked = Hook(base + sdk::fn::CFleetViewEntry_OnUpdate, (void*)&FleetViewEntryUpdateDetour, (void**)&g_orig_fv_update,
                            "CFleetViewEntry::OnUpdate");
-        tooltip::Install(base);
+        state::Check(state::Id::Tooltip, tooltip::Install(base), "hook_or_layout");
         gui::Install(base);
         design::Install(base);
-        alloc::Install(base);
-        combat::Install(base);
-        colony::Install(base);
-        nodes::Install(base);
-        jobs::Install(base);
-        ai::Install(base);
-        weight::Install(base);
-        trigger::Install(base);
-        ships::Install(base);
-        save::Install(base);
-        writer::Install(base);
-        render::Install(base);
+        state::Check(state::Id::Alloc, alloc::Install(base), "hook_or_layout");
+        state::Check(state::Id::Combat, combat::Install(base), "hook_or_layout");
+        state::Check(state::Id::Colony, colony::Install(base), "hook_or_layout");
+        const bool nodesReady = nodes::Install(base);
+        state::Check(state::Id::NodeInstall, nodesReady, "hook_or_layout");
+        state::Check(state::Id::NodeTrace, nodesReady, "node_hooks");
+        state::Check(state::Id::PopJobs, jobs::Install(base), "hook_or_layout");
+        state::Check(state::Id::AiInstall, ai::Install(base), "hook_or_layout");
+        state::Check(state::Id::Weight, weight::Install(base), "hook_or_layout");
+        state::Check(state::Id::Trigger, trigger::Install(base), "hook_or_layout");
+        state::Check(state::Id::Ships, ships::Install(base), "hook_or_layout");
+        state::Check(state::Id::Format, save::Install(base), "hook_or_layout");
+        state::Check(state::Id::Writer, writer::Install(base), "hook_or_layout");
+        state::Check(state::Id::Tick, render::Install(base), "hook_or_layout");
         walks::Install(base);
         view::Install(base);
         flock::Install(base);
@@ -1714,18 +1747,32 @@ bool Install(uintptr_t base) {
         frame_wait::Install(base);
         gateway::Install(base);
         autodesign::Install(base);
+        if (prepareDecision) decision_prefix::Install(base);
+        state::Check(state::Id::DecisionPrefix, decision_prefix::installed,
+                     prepareDecision ? "hook_or_layout" : "not_prepared");
         micro::Install(base);
         species_scratch_fill::Install(base);
         modifier_scan_simd::Install(base);
         utility_slot_prefix::Install(base);
         aura_fleet_chunk::Install(base);
-        ui::Install(base);
+        state::Check(state::Id::UiProbe,ui::Install(base));
+        state::Check(state::Id::UiPower, g_fv_hooked, "entry_hook", state::Level::Partial);
         phase::Install(base);
+        state::Check(state::Id::Latest, design::CacheInstalled(), "hook_or_command_context");
+        state::Check(state::Id::Once, design::OnceInstalled());
+        state::Check(state::Id::Storm, sensorInstalled, sensorPrepared ? "hook_or_layout" : "not_prepared");
+        state::Check(state::Id::Render, render::RateInstalled(), "rate_check");
+        state::Check(state::Id::SceneRate, render::RateInstalled(), "rate_check", state::Level::Partial);
+        ship_override_span::Install(base);
+        opinion78::Install(base);
         sim_prefetch::Install(base);  // after all checks of the original loop bodies
     }
+    if (ok) { name_ids::Install(base); name_ids::wide::Install(base); }
     t_hook_batch = false;
     const uint64_t t0 = GetTickCount64();
     const MH_STATUS applied = MH_ApplyQueued();
+    name_ids::Commit(applied == MH_OK);
+    name_ids::wide::Commit(applied == MH_OK);
     if (applied != MH_OK) {
         Log("could not enable the %d queued hooks (MinHook status %d); the plugin stays idle", t_hook_queued, (int)applied);
         return false;
@@ -1761,6 +1808,8 @@ void Uninstall() {
     modifier_scan_simd::Shutdown();
     utility_slot_prefix::Shutdown();
     aura_fleet_chunk::Shutdown();
+    opinion78::Finish();
+    ship_override_span::Report();
     frame_wait::Shutdown();
     flock::Shutdown();
     trails::Shutdown();
@@ -1841,19 +1890,34 @@ void Apply(const Settings& s) {
     ai::SetNestedInline(s.ai_nested_inline);
     weight::SetEnabled(s.ai_weight_cache);
     weight::SetDesignMode(s.design_batch);
+    ship_override_span::Apply(s.ship_override_span);
+    opinion78::Apply(s.opinion_prefix);
     trigger::SetMode(s.trigger_eval, s.profile);
     g_pending_passes.store(passMode(s.species_scratch_fill) | (passMode(s.modifier_scan_simd) << 2) |
                            (passMode(s.utility_slot_prefix) << 4) | (passMode(s.aura_fleet_chunk) << 6),
                            std::memory_order_release);
+    if (s.decision_prefix && !prepareDecision) Log("decision_prefix: enable before launch");
+    decision_prefix::Apply(s.decision_prefix);
+    gateway::ApplyProof(s.failed_path_proof);
+    gateway::ApplyFleet(s.fleet_sources,s.bypass_access_once);
+    gateway::ApplyStar(s.star_sources);
+    gateway::ApplyMilitary(s.military_border_sources);
     gateway::Apply(s.gateway_index, s.gateway_profile, s.border_sources, s.gateway_prune);
     autodesign::Apply(s.design_static,s.design_profile,s.design_batch,s.design_available);
+    autodesign::SetDefaults(s.design_defaults_parallel);
     autodesign::SetMarket(s.market_rule_once);
     ships::SetMode(s.ship_combat_only, s.ship_combat_only_max, s.ship_parallel_chunk, s.participant_empty_build == 2);
     micro::SetTargetWake(s.combat_target_wake);
+    if (s.ship_combat_only == 2 || s.participant_empty_build == 2) {
+        if (ships::BodyEnabled()) state::Clear(state::Id::ShipBody);
+        else if (state::Read(state::Id::ShipBody).level == state::Level::Normal)
+            state::Note(state::Id::ShipBody, state::Level::Locked, "verify_body_hook");
+    }
     micro::Apply(s.carrier_full_fastpath, s.participant_empty_build, ships::BodyEnabled());
     save::SetEnabled(s.save_fast_format);
     writer::SetEnabled(s.save_fast_writer);
     render::SetRate(s.render_rate);
+    galaxy::pins::Configure(s.galaxy_decouple ? s.galaxy_pin_batch : 0);
     galaxy::Configure(g_base, s.galaxy_decouple, s.galaxy_keyframe_hz, s.galaxy_profile);
     scene::Configure(g_base, s.scene_thread, s.scene_pause_idle, s.scene_keyframe_hz);
     walks::Apply(s.frame_tree_prefetch);
@@ -1862,14 +1926,18 @@ void Apply(const Settings& s) {
     crafts::Apply(s.craft_lookup);
     exhaust::Apply(s.craft_exhaust, (s.craft_display == 1 || s.craft_display == 2) && s.particle_batch);
     flock::Apply(s.craft_display, s.flock);
-    instances::Apply(s.mesh_instances);
     turrets::Apply(s.turret_store, s.turret_store_from, s.scene_thread);
+    instances::Apply(s.mesh_instances, turrets::UsesPass());
     particles::Apply(s.particle_batch, s.particle_scale_once, s.particle_prefetch);
     render::SetFps(s.tick_render_fps);
     ui::SetProbe(s.ui_probe);
     ui::SetCapAll(s.render_cap_between_ticks);
     phase::SetEnabled(s.phase_profile);
     frame_wait::Apply(s.phase_profile && s.frame_wait_profile, g_ms_per_cycle);
+    state::Dependency(state::Id::SceneIdle, view::Waits(), "requires_view_hooks");
+    if (s.phase_profile && s.frame_wait_profile && !frame_wait::enabled.load())
+        state::Note(state::Id::FrameWait, state::Level::Locked, "entry_file_or_enable");
+    else state::Clear(state::Id::FrameWait);
     phase::SetExtra(s.phase_extra.c_str());
     phase::SetCallers(s.phase_callers.c_str());
     if (s.scope_profile && !g_scope_profile.load()) {
@@ -2075,7 +2143,9 @@ std::string StatsLine() {
                                     : std::string()) + " | " +
            one("fleet_manager_cache", g_fm_stats, g_fm_on) + " | " +
            one("ui_power_cache", g_fv_stats, g_fv_on) + " | " + tooltip::Stats(g_ms_per_cycle) + " | " + gui::Stats(g_ms_per_cycle) + " | " +
-           design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " + gateway::Stats() + " | " + autodesign::Stats(g_ms_per_cycle) + " | " +
+           galaxy::pins::Stats() + " | " +
+           design::Stats(g_ms_per_cycle) + " | " + startup::Stats() + " | " + gateway::Stats() + " | " + gateway::FleetStats() + " | " +
+           gateway::StarStats() + " | " + gateway::MilitaryStats() + " | " + decision_prefix::Stats() + " | " + autodesign::Stats(g_ms_per_cycle) + " | " +
            micro::Stats(g_ms_per_cycle) + " | " +
            sim_prefetch::Stats() + " | " +
            species_scratch_fill::Stats(g_ms_per_cycle) + " | " +

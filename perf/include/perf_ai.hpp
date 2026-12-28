@@ -25,8 +25,11 @@ void SetEnabled(bool on);
 void SetNestedInline(bool on);
 bool Installed();
 std::string Stats();
+// Effective settings gate for per-country callbacks, not a live game or thread check.
+bool ContextEnabled() noexcept;
 // For caches that live inside one AI phase: whether the calling thread is inside a country's update of the current
 // phase, and the number of the current phase (bumped when one starts).
+uintptr_t CountryObject();
 bool InCountryUpdate();
 uint32_t PhaseGeneration();
 

@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_trails.hpp"
 #include "perf_scene.hpp"
 #include "perf_fleet.hpp"
@@ -311,6 +312,7 @@ void DrawDetour(Address manager) {
     if (mode != 1) {
         Skip(false);
         if (g_stale.load(std::memory_order_relaxed)) Restore(l), g_stale.store(false, std::memory_order_release);
+        if (g_resting) state::Clear(state::Id::TrailRest);
         g_resting = 0, g_failures = 0;
         if (mode == 2 && At<char>(g_base + sdk::glob::View_TrailsEnabled)) Check(manager, l);
         else g_checking = false, Drop();
@@ -318,6 +320,7 @@ void DrawDetour(Address manager) {
     }
     if (g_resting) {
         if (GetTickCount64() < g_resting) return g_draw(manager);
+        state::Clear(state::Id::TrailRest);
         g_resting = 0, g_failures = kFailures - 1;
     }
     g_checking = false;
@@ -336,6 +339,7 @@ void DrawDetour(Address manager) {
         if (++g_failures >= kFailures) {
             g_stale.store(false), Skip(false);
             g_resting = GetTickCount64() + kRestMs;
+            state::Note(state::Id::TrailRest, state::Level::Waiting, "trail_buffer_retry_10s");
             Add(g_total.rests, 1);
         }
         FaultCheck(manager, l, context, d3d);
@@ -413,6 +417,7 @@ void Install(uintptr_t base) {
     TrailSite.skip_to = (void*)(base + sdk::glob::View_TrailUploadDone);
     g_ready = Same();
     for (const Hook& h : kHooks) g_ready = g_ready && MH_CreateHook((void*)(base + h.rva), h.detour, h.original) == MH_OK;
+    state::Check(state::Id::Trail, g_ready);
     Log("craft_trail_batch: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
@@ -438,6 +443,7 @@ void Apply(int mode) {
     if (!hooked) {
         if (mode) for (const Hook& h : kHooks) MH_DisableHook((void*)(g_base + h.rva));
         g_ready = false;
+        ::perf::state::Note(::perf::state::Id::Trail, ::perf::state::Level::Locked, "hook_switch");
         Log("craft_trail_batch: a hook could not be switched, left off");
         return;
     }

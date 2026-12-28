@@ -18,6 +18,7 @@
 namespace perf::turrets {
 constexpr int kLeastDefault = 16;
 void Install(uintptr_t base);
+bool UsesPass();  // settings thread only, including a pending drain
 void Apply(int mode, int least, bool ahead);   // least: turrets a section must have to get a table; ahead: perf_turret_ahead.hpp, while the scene thread draws
 void Drain();
 void Forget();   // the map goes: what is known of the engine's objects by their address only

@@ -186,6 +186,7 @@ __declspec(noinline) uint32_t AskCountry(const void* db,unsigned index,const voi
         if(fresh&&!bypass)cache.value=answer!=0;
     }
     ++w->calls;w->hits+=hit;w->bypass+=bypass;w->changed+=changed;w->bad+=diff;w->rng+=rngDiff;
+    if (diff || rngDiff) ::perf::state::Note(::perf::state::Id::Market, ::perf::state::Level::Locked, "value_or_rng");
     if((diff||rngDiff) && !failed.exchange(true))
         Log("market_rule_once divergence: id=%u cached=%d engine=%u rng=%d; disabled",
             cache.id,int(cache.value),answer,int(rngDiff));

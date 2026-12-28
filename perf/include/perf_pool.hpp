@@ -18,6 +18,8 @@ public:
 
     void Start(int threads) {   // besides the caller
         if (!threads_.empty()) return;
+        // Keep handle publication non-throwing after CreateThread succeeds.
+        if (threads > 0) threads_.reserve(threads);
         stop_ = false;
         for (int i = 0; i < threads; ++i) {
             auto* a = new Arg{this, i + 1};

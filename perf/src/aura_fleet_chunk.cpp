@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_hooks.hpp"
 #include "stellaris_sdk.hpp"
@@ -95,6 +96,7 @@ void publish(const Verification& r) {
     rng += r.rng;
     if (r.mismatch || r.rng) {
         disabled = true;
+        ::perf::state::Note(::perf::state::Id::Aura, ::perf::state::Level::Locked, "verify_or_snapshot");
         Log("aura_fleet_chunk: disabling after checked=%llu mismatch=%llu rng=%llu",
             r.checked, r.mismatch, r.rng);
     }
@@ -343,6 +345,7 @@ void Install(P base) {
             direct(sdk::site::AuraFleet_HostileCall,sdk::fn::AuraFleet_Hostile) &&
             direct(sdk::site::AuraFleet_AlliedCall,sdk::fn::AuraFleet_Allied) &&
             direct(sdk::site::AuraFleet_ControllerCall,sdk::fn::AuraFleet_Controller);
+    state::Check(state::Id::Aura, ready.load(), "signature");
     Log("aura_fleet_chunk: fingerprints ready=%d",int(ready.load()));
 }
 
@@ -367,6 +370,7 @@ void Apply(int m) {
     if ((m && !dispatchMade) || (m == 2 && !auditMade)) {
         disabled = true;
         m = 0;
+        ::perf::state::Note(::perf::state::Id::Aura, ::perf::state::Level::Locked, "hook");
         Log("aura_fleet_chunk: hook creation failed, original only");
     }
     bool ok = true;
@@ -381,6 +385,7 @@ void Apply(int m) {
     }
     if (!ok || MH_ApplyQueued() != MH_OK) {
         disabled = true;
+        ::perf::state::Note(::perf::state::Id::Aura, ::perf::state::Level::Locked, "transition");
         Log("aura_fleet_chunk: hook transition failed, original only");
         return;
     }

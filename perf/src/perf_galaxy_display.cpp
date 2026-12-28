@@ -62,15 +62,16 @@ class Display {
     uint64_t stamp{}, active{}, used[Ring]{};
     bool releasing[Ring]{};
     int a = -1, b = -1;
-    unsigned busyStreak{};
+    double busySince{};
 
     void hide() {
         shared.visible = false;
-        if (surface.visible && !surface.show(false) && !shared.fatal.exchange(true)) ReportFailure(surface.error);
+        if (surface.visible && !surface.show(false)) shared.fail(surface.error, surface.transient);
     }
-    void fail(const char* message) {
+    void fail(const char* message, bool transient = true) {
+        if (!shared.stop)
+            shared.fail(message, transient && (!surface.dev || SUCCEEDED(surface.dev->GetDeviceRemovedReason())));
         hide();
-        if (!shared.stop && !shared.fatal.exchange(true)) ReportFailure(message);
     }
 
     // If a GPU read may still be in flight, retain ownership of the slot even
@@ -78,7 +79,7 @@ class Display {
     void reap() {
         auto complete = retired->GetCompletedValue();
         if (complete == UINT64_MAX) {
-            fail("display fence: adapter removed");
+            fail("display fence: adapter removed", false);
             return;
         }
         for (int i = 0; i < Ring; ++i) {
@@ -98,18 +99,22 @@ class Display {
         a = b = -1;
         recovery = Recovery{};
         pose = Pose{};
-        busyStreak = 0;
+        busySince = 0;
         surface.ctx->Flush(); // an epoch can be revoked between draw and Present
     }
     bool stale() const {
         return shared.stop || shared.fatal || !shared.valid || !shared.rate || shared.epoch.load() != active;
     }
     bool windowCurrent() {
-        if (surface.status() == Surface::Status::Current) return true;
+        auto status = surface.status();
+        if (status == Surface::Status::Current) return true;
         // No rebuilds on the consuming thread. The owner debounces actual
         // back-buffer size and visibility before constructing another worker.
         hide();
-        shared.recreate = true;
+        if (status == Surface::Status::Hidden)
+            shared.pause(false);
+        else
+            shared.fail("window changed or unavailable", true);
         return false;
     }
     void acquire(double ts, bool drain = false) {
@@ -176,11 +181,11 @@ class Display {
         double t = recovery.sample(ts, prev.clockMs, next.clockMs);
         pose.compute(prev, next, t, plan, recovery.steps != 0);
         if (plan.reason == Pose::Invalid) {
-            fail("display: invalid pose or icon identity");
+            fail("display: invalid pose or icon identity", false);
             return false;
         }
         if (!compositor.draw(surface.ctx.Get(), surface.rtv.Get(), inputs[left].view, inputs[b].view, plan)) {
-            fail(compositor.error.c_str());
+            fail(compositor.error.c_str(), compositor.transient);
             return false;
         }
         if (FAILED(context4->Signal(retired.Get(), ++stamp))) {
@@ -196,22 +201,28 @@ class Display {
         double after = profile ? now() : 0.;
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
             ++shared.busy;
-            if (++busyStreak > 8) {
+            if (!busySince) busySince = ts;
+            if (ts - busySince >= retry::kTimeoutMs) {
                 fail("display: composition queue did not advance");
                 return false;
             }
             return true;
         }
-        if (hr != S_OK) {
-            fail(surface.error);
+        if (hr == DXGI_STATUS_OCCLUDED) {
+            shared.pause(true);
+            hide();
             return false;
         }
-        busyStreak = 0;
+        if (hr != S_OK) {
+            fail(surface.error, surface.transient);
+            return false;
+        }
+        busySince = 0;
         if (stale()) return true;
         if (!surface.visible) {
             if (!windowCurrent()) return false;
             if (!surface.show(true)) {
-                fail(surface.error);
+                fail(surface.error, surface.transient);
                 return false;
             }
             if (stale()) {
@@ -236,21 +247,27 @@ class Display {
     ~Display() { hide(); }
     void run() {
         if (!surface.start(shared.window, shared.luid)) {
-            if (surface.status() != Surface::Status::Current)
-                shared.recreate = true;
+            if (retry::Hidden(shared.window) || surface.status() == Surface::Status::Hidden)
+                shared.pause(false);
+            else if (surface.status() != Surface::Status::Current)
+                shared.fail("window unavailable during display setup", true);
             else
-                fail(surface.error);
+                fail(surface.error, surface.transient);
             return;
         }
         if (shared.stop) return;
         ComPtr<ID3D11Device5> device5;
-        if (FAILED(surface.dev.As(&device5)) || FAILED(surface.ctx.As(&context4)) ||
-            FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&retired)))) {
-            fail("display: no secondary fence");
+        if (FAILED(surface.dev.As(&device5)) || FAILED(surface.ctx.As(&context4))) {
+            fail("display: unsupported secondary fence", false);
+            return;
+        }
+        HRESULT fence = device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&retired));
+        if (FAILED(fence)) {
+            fail("display: no secondary fence", !retry::Permanent(fence));
             return;
         }
         if (!compositor.init(surface.dev.Get())) {
-            fail(compositor.error.c_str());
+            fail(compositor.error.c_str(), compositor.transient);
             return;
         }
         for (int i = 0; i < Ring; i++) {
@@ -282,7 +299,7 @@ class Display {
             }
             if (!windowCurrent()) return;
             if (!surface.pace()) {
-                if (windowCurrent()) fail(surface.error);
+                if (windowCurrent()) fail(surface.error, surface.transient);
                 return;
             }
             if (stale()) continue;
@@ -299,8 +316,10 @@ class Display {
 void Shared::dispatch() {
     try {
         Display(*this).run();
+    } catch (const std::bad_alloc&) {
+        if (!stop) fail("display: out of memory", true);
     } catch (...) {
-        if (!stop && !fatal.exchange(true)) ReportFailure("display: unexpected display exception");
+        if (!stop) fail("display: unexpected display exception", false);
     }
     ready = false;
     visible = false;

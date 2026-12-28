@@ -8,6 +8,7 @@
 // Here a folder is listed once (FindFirstFileExW, the same attributes, times and sizes GetFileAttributesExW returns),
 // and every later question about a name in it is answered from the listing, present or absent. A folder that is not in
 // its parent's listing is known to be missing without asking. What the listing cannot decide goes to Windows.
+#include "perf_state.hpp"
 #include "perf_startup.hpp"
 #include "perf_tweaks.hpp"
 
@@ -505,6 +506,7 @@ bool Install(uintptr_t base) {
                          Patch(base, "DeleteFileW", &DeleteFileDetour, &g_real_delete) &
                          Patch(base, "MoveFileExW", &MoveFileExDetour, &g_real_move);
     if (!open || !changes) {
+        state::Note(state::Id::File, state::Level::Partial, "file_imports");
         Log("startup: file index without %s%s", open ? "" : "the open of missing files refused ",
             changes ? "" : "(the game's own folder changes are not all seen)");
     }

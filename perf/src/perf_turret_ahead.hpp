@@ -176,6 +176,7 @@ void ReadAhead(Route& r, Address key, int ahead, int far_, G&& gather) {
         mine->lines.clear();
         if (!Collect(gather, mine->lines, key)) {
             g_ahead_broken = true, mine->lines.clear();
+            state::Note(state::Id::TurretAhead, state::Level::Partial, "ahead_read_fault");
             Log("turret_store: reading ahead met a bad address; off until the game starts again");
             return;
         }

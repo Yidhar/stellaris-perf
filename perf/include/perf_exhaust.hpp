@@ -31,6 +31,7 @@ struct Flames {          // of one craft
 void ShaderText(void* shader, const char* text);   // from perf_instances, which sees them all; any thread
 void Install(uintptr_t base);
 void Apply(int mode, bool possible);     // possible: what it needs is on
+void Service();                         // settings worker: resume a stalled compiler queue
 void Shutdown();                         // after the hooks are gone
 bool Asked();                            // the option is on and can work
 void Anew();                             // the shaders were made again: what was refused for want of one is asked anew

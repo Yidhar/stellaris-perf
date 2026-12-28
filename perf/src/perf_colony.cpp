@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_colony.hpp"
 #include "perf_count.hpp"
 #include "perf_hooks.hpp"
@@ -466,6 +467,7 @@ bool Install(uintptr_t base) {
             Log("colony: could not hook the colony / planet modifier rebuilds; node_rebuilds statistics unavailable");
         }
     }
+    state::Check(state::Id::PopNode, g_jobs_installed, "sites");
     return true;
 }
 

@@ -1,6 +1,8 @@
 #include "perf_scene.hpp"
+#include "perf_state.hpp"
 #include "perf_fault.hpp"
 #include "perf_render.hpp"
+#include "perf_retry.hpp"
 #include "perf_tweaks.hpp"
 #include "scene/recorder.hpp"
 #include "scene/player.hpp"
@@ -8,6 +10,7 @@
 
 #include <d3d11_4.h>
 #include <dxgi1_4.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +20,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <new>
+#include <system_error>
 #include <vector>
 
 namespace perf::scene {
@@ -51,8 +56,61 @@ bool Short() {   // asked before a frame needs memory: in the middle of one ther
 
 void Fail(const char* what, unsigned code = 0) {
     if (g_failed.exchange(true)) return;
+    state::systemDisplay.Fail(retry::DeviceLost(HRESULT(code)) ? "device lost" : what);
     if (code) Log("scene_thread: %s (%08X); the engine draws until the option is switched off and on again", what, code);
     else Log("scene_thread: %s; the engine draws until the option is switched off and on again", what);
+}
+
+// Temporary stops may come from either thread. Only the game thread sets the
+// deadline, after End has joined the scene thread (or before it ever started).
+std::atomic<const char*> g_pending{nullptr};   // first reason, always a string literal
+unsigned g_code = 0;                           // only that writer; read after join
+std::atomic<bool> g_reset{false};              // requested by Configure
+std::atomic<unsigned> g_delay{0};              // snapshot for Stats
+retry::Backoff g_retry;
+retry::WindowGate g_view;
+constexpr char kInvisible[] = "the window is hidden";
+void PauseWindow(bool occluded) {
+    g_retry.Interrupt();
+    if (g_view.Pause(occluded)) {
+        state::systemDisplay.Pause(occluded);
+        Log("scene_thread: paused, window not visible");
+    }
+}
+const char* g_reason = nullptr;
+uint64_t g_seen = 0;
+
+void Suspend(const char* what, HRESULT hr = S_OK) {
+    if (retry::Permanent(hr)) return Fail(what, (unsigned)hr);
+    const char* empty = nullptr;
+    if (g_pending.compare_exchange_strong(empty, what)) g_code = (unsigned)hr;
+}
+void Stopped() {
+    g_retry.Interrupt();
+    const char* what = g_pending.exchange(nullptr);
+    if (!what || g_failed || g_reset || !g_on || g_drain) return;
+    if (what == kInvisible || g_code == unsigned(DXGI_STATUS_OCCLUDED))
+        return PauseWindow(g_code == unsigned(DXGI_STATUS_OCCLUDED));
+    g_view.NewFailure();
+    const unsigned delay = g_retry.Fail(GetTickCount64());
+    state::systemDisplay.Fail(what,delay);
+    g_delay = delay;
+    if (g_reason && !strcmp(g_reason, what)) return;
+    g_reason = what;
+    if (g_code) Log("scene_thread: %s (%08X); the engine draws, retry in %u s", what, g_code, delay);
+    else Log("scene_thread: %s; the engine draws, retry in %u s", what, delay);
+}
+void Progress() {
+    const auto shown = g_shown.load(std::memory_order_relaxed);
+    if (shown == g_seen) return;
+    g_seen = shown;
+    const auto now = GetTickCount64();
+    const bool resumed = g_view.Presented(now);
+    if (g_retry.Success(now) || resumed) {
+        state::systemDisplay.Resume();
+        Log("scene_thread: recovered, presenting again");
+    }
+    if (!g_retry.Delay()) g_delay = 0, g_reason = nullptr;
 }
 
 // ---------------------------------------------------------------- the scene thread
@@ -66,7 +124,7 @@ public:
     Recorder* recorder = nullptr;
 
 private:
-    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE wake = nullptr;
     std::thread thread;
     std::mutex m;
     std::condition_variable changed;
@@ -78,6 +136,7 @@ private:
     std::unique_ptr<Shown> shown;
     size_t at_ = 0;                      // the command being played
     bool broken = false;                 // the frame shown could not be matched with the last: played for what it leaves, not shown
+    uint64_t stalled = 0;                // repeated not-ready responses, not time waiting in a call
 
     // ---- other plug-ins at IDXGISwapChain::Present
     // They hook the function itself (the MCP bridge, overlays, recorders), take its caller for the game's main thread and
@@ -155,8 +214,19 @@ public:
         ready.push_back(t);
         SetEvent(wake);
     }
+    bool WakeReady() {
+        if (!wake) wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        return wake != nullptr;
+    }
+    void Discard() {
+        if (shown) shown->fleet.Drop(), shown->moves.pool.Stop();
+        shown.reset();
+        spare.clear(), all.clear();
+        if (wake) CloseHandle(wake), wake = nullptr;
+    }
     void Start() {
         parked = false, stop = false, broken = false;
+        stalled = 0;
         shown = std::make_unique<Shown>();
         shown->moves.pool.Start(5);
         thread = std::thread([this] { Run(); });
@@ -170,9 +240,7 @@ public:
             SetEvent(wake);
         }
         thread.join();
-        shown->fleet.Drop(), shown->moves.pool.Stop();
-        shown.reset();
-        spare.clear(), all.clear();
+        Discard();
     }
 
 private:
@@ -197,15 +265,20 @@ private:
     }
     void Run() {
         SetThreadDescription(GetCurrentThread(), L"stellaris_perf scene");
-        const HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!tick) tick = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        if (!tick) Suspend("the display timer is unavailable", HRESULT_FROM_WIN32(GetLastError()));
         double period = Beat(), looked = Now(), next = looked;
         bool fresh = false;   // a new frame is in place and not shown yet: before anything else can be taken it has to be played once
         const auto until_next = [&](int handles) {
             HANDLE both[2] = {wake, tick};
             LARGE_INTEGER due;
             due.QuadPart = -(LONGLONG)std::max(1., (next - Now()) * 1e7);
-            SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE);
-            WaitForMultipleObjects(handles, both, FALSE, 200);
+            if ((handles == 2 && !SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE)) ||
+                WaitForMultipleObjects(handles, both, FALSE, 200) == WAIT_FAILED) {
+                Suspend("the display timer failed", HRESULT_FROM_WIN32(GetLastError()));
+                Sleep(1);   // only this worker, without a lock, until the owner drains it
+            }
         };
         for (;;) {
             if (Now() - looked > 2) period = Beat(), looked = Now();
@@ -213,7 +286,7 @@ private:
                 bool hurry;
                 { std::lock_guard<std::mutex> l(m); hurry = partial || stop; }
                 const double now = Now();
-                if (!hurry && now < next - .0003) { until_next(2); continue; }
+                if (!hurry && !g_pending && !g_failed && now < next - .0003) { until_next(2); continue; }
                 Show(true), fresh = false;
                 next += period;
                 if (next < now + period * .25) next = now + period;
@@ -245,15 +318,16 @@ private:
                 continue;
             }
             const double now = Now();
-            if (shown->tape && now >= next) {
+            const bool repeat = shown->tape && !g_pending && !g_failed;
+            if (repeat && now >= next) {
                 Show(false);
                 next += period;
                 if (next < now) next = now + period;
                 continue;
             }
-            until_next(shown->tape ? 2 : 1);
+            until_next(repeat ? 2 : 1);
         }
-        CloseHandle(tick);
+        if (tick) CloseHandle(tick);
         std::lock_guard<std::mutex> l(m);
         parked = true;
         changed.notify_all();
@@ -306,11 +380,25 @@ private:
         const Turn turn = s.Next(t, fresh, false);
         Guard(t, turn.from, t.cmds.size(), turn.how);   // from the start even where a part was played already: with one camera for all of it
         t.played = t.cmds.size();
-        if (!t.present || broken) return;
+        // Keep playing incoming work (including partial frames) right through
+        // End: only repeats and presentation cease on a temporary failure.
+        if (!t.present || broken || g_pending || g_failed) return;
         const DXGI_PRESENT_PARAMETERS whole{};
-        HRESULT hr = chain1->Present1(t.vsync ? 1 : 0, 0, &whole);
+        HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
+                     fault::On(fault::kLatency) ? DXGI_ERROR_WAIT_TIMEOUT :
+                     fault::On(fault::kTransientPresent) ? E_FAIL : chain1->Present1(t.vsync ? 1 : 0, 0, &whole);
         if (fault::On(fault::kPresent)) hr = DXGI_ERROR_DEVICE_REMOVED;
-        if (FAILED(hr)) Fail("the picture cannot be shown", (unsigned)hr);
+        if (hr != S_OK) {
+            if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+                const uint64_t now = GetTickCount64();
+                if (!stalled) stalled = now;
+                if (now - stalled < retry::kTimeoutMs) return;   // no sleep, try on the next beat
+            }
+            const HRESULT removed = device->GetDeviceRemovedReason();
+            if (FAILED(removed)) return Fail("the display device was lost", (unsigned)removed);
+            return Suspend("the picture cannot be shown", hr);   // Stopped handles occlusion separately
+        }
+        stalled = 0;
         g_shown.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -339,6 +427,25 @@ ULONGLONG g_moving_until = 0;
 float g_last_view[16];
 int g_reads = 0;
 bool g_exclusive = false;        // somebody made it exclusive full screen: until the main loop's next pass
+HWND g_window = nullptr;         // only while recording
+
+// No secondary device here. Use the local memory budget when the driver's
+// adapter exposes it; do not make DXGI 1.4 a requirement for scene_thread.
+bool Pressure(bool first) {
+    if (fault::On(fault::kPressure)) return true;
+    static ULONGLONG check = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!first && now < check) return false;
+    check = now + 2000;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIDevice> dx;
+    ComPtr<IDXGIAdapter> card;
+    ComPtr<IDXGIAdapter3> adapter;
+    DXGI_QUERY_VIDEO_MEMORY_INFO q{};
+    return SUCCEEDED(g_renderer.device->QueryInterface(IID_PPV_ARGS(&dx))) && SUCCEEDED(dx->GetAdapter(&card)) &&
+           SUCCEEDED(card.As(&adapter)) && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) &&
+           q.Budget && q.Budget <= q.CurrentUsage + (64ull << 20);
+}
 
 Address PlayersCamera() {
     const Address idler = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
@@ -433,22 +540,25 @@ void Off(const char* why) {
     Back(g_slot_context, (ID3D11DeviceContext*)g_recorder, (ID3D11DeviceContext*)g_renderer.real);
     Back(g_slot_chain, (IDXGISwapChain*)g_chain, g_renderer.chain);
     if (g_keys) UnhookWindowsHookEx(g_keys), g_keys = nullptr;
-    g_game = 0, render::Forget();
+    g_game = 0, g_window = nullptr, render::Forget();
     g_renderer.Submit(t);
     g_renderer.End();
     g_renderer.Play(rest, 0, rest.cmds.size(), kFirst);
     g_threads->SetMultithreadProtected(g_threads_before);
     g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
+    Stopped();
     if (why) Log("scene_thread: the engine draws again (%s)", why);
 }
-bool Refuse(const char* what) {
+bool Refuse(const char* what, HRESULT hr = E_NOINTERFACE) {
+    if (!retry::Permanent(hr)) return Suspend(what, hr), false;
     static bool told = false;
     if (!told) told = true, Log("scene_thread: unavailable, %s", what);
     g_failed = true;
+    state::systemDisplay.Fail(retry::DeviceLost(hr) ? "device lost" : what);
     return false;
 }
 // Our two objects take the places of the engine's context and swap chain, for as long as a system is in view.
-bool Attach() {
+bool Attach(DXGI_SWAP_CHAIN_DESC& desc) {
     const Address idler = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
     const Address graphics = At<Address>(idler, sdk::rt::CGameIdler_graphics), renderer = graphics ? At<Address>(graphics, sdk::rt::CGraphics_renderer) : 0;
     const Address context = renderer ? At<Address>(renderer, sdk::rt::Galaxy_contexts) : 0;
@@ -456,17 +566,43 @@ bool Attach() {
     auto* chain = At<IDXGISwapChain*>(renderer, sdk::rt::Galaxy_swapChain);
     auto* d3d = At<ID3D11DeviceContext*>(context, sdk::rt::Galaxy_contextAt);
     if (At<int>(renderer, sdk::rt::Galaxy_contextCount) != 1 || !chain || !d3d) return Refuse("the renderer has not one context and one swap chain");
+    HRESULT status = chain->GetDesc(&desc);
+    if (FAILED(status)) {
+        const auto now = GetTickCount64();
+        g_view.Later(now);
+        if (g_retry.Ready(now)) Suspend("cannot find the window", status);
+        return false;
+    }
+    status = g_view.Check(g_retry, GetTickCount64(), desc.OutputWindow, chain);
+    if (status != S_OK) {
+        if (status == DXGI_STATUS_OCCLUDED) PauseWindow(false);
+        else if (FAILED(status)) Suspend("cannot test visibility", status);
+        return false;
+    }
+    if (Short()) return Suspend("the system is short of memory"), false;
     if (d3d != g_renderer.real) {
         ID3D11DeviceContext1* one = nullptr;
         ID3D11Multithread* threads = nullptr;
-        if (FAILED(d3d->QueryInterface(IID_PPV_ARGS(&one)))) return Refuse("no Direct3D 11.1");
+        HRESULT hr = d3d->QueryInterface(IID_PPV_ARGS(&one));
+        if (FAILED(hr)) return Refuse("no Direct3D 11.1", hr);
         ID3D11Device* device = nullptr;
         one->GetDevice(&device), device->Release();
-        if (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED || FAILED(d3d->QueryInterface(IID_PPV_ARGS(&threads)))) return one->Release(), Refuse("the device is for one thread only");
+        if (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) return one->Release(), Refuse("the device is for one thread only");
+        if (FAILED(hr = d3d->QueryInterface(IID_PPV_ARGS(&threads)))) return one->Release(), Refuse("the device is for one thread only", hr);
+        if (!g_recorder) {
+            try {
+                auto recorder = std::make_unique<Recorder>(one, &g_renderer);
+                g_chain = new Chain;
+                g_renderer.recorder = g_recorder = recorder.release();
+            } catch (const std::bad_alloc&) {
+                threads->Release();
+                one->Release();
+                return Suspend("cannot allocate scene wrappers"), false;
+            }
+        }
         if (g_threads) g_threads->Release();
         if (g_renderer.real) g_renderer.real->Release();
         g_threads = threads, g_renderer.real = one, g_renderer.device = device;
-        if (!g_recorder) g_renderer.recorder = g_recorder = new Recorder(one, &g_renderer), g_chain = new Chain;
         g_recorder->real = one;
     }
     g_renderer.chain = chain;
@@ -474,21 +610,30 @@ bool Attach() {
     return true;
 }
 void On() {
-    if (!Attach()) return;
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (!Attach(desc)) return;
     BOOL exclusive = FALSE;   // there the window's thread and the presenting one can wait for each other
-    if (SUCCEEDED(g_renderer.chain->GetFullscreenState(&exclusive, nullptr)) && exclusive) {
+    HRESULT hr = g_renderer.chain->GetFullscreenState(&exclusive, nullptr);
+    if (FAILED(hr)) return Suspend("cannot check full screen", hr);
+    if (exclusive) {
         static bool told = false;
         if (!told) told = true, Log("scene_thread: exclusive full screen, the engine draws");
         return;
     }
-    if (Short()) return Fail("the system is short of memory");
-    DXGI_SWAP_CHAIN_DESC desc{};
-    g_renderer.chain->GetDesc(&desc);
+    if (Pressure(true)) return Suspend("local VRAM pressure");
     const DWORD window = GetWindowThreadProcessId(desc.OutputWindow, nullptr);
+    if (!window) return Suspend("cannot find the window");
     if (window != GetCurrentThreadId()) return void(Refuse("the window belongs to another thread"));
-    if (FAILED(g_renderer.chain->QueryInterface(IID_PPV_ARGS(&g_renderer.chain1)))) return void(Refuse("the swap chain has no Present1"));
-    g_chain->real = g_renderer.chain1;
+    g_view.Starting(GetTickCount64());
+    if (FAILED(hr = g_renderer.chain->QueryInterface(IID_PPV_ARGS(&g_renderer.chain1)))) return void(Refuse("the swap chain has no Present1", hr));
     g_keys = SetWindowsHookExW(WH_GETMESSAGE, &Keys, nullptr, window);
+    if (!g_keys) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
+        return Suspend("cannot guard Alt+Enter", hr);
+    }
+    g_chain->real = g_renderer.chain1;
+    g_window = desc.OutputWindow;
     g_game = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
     g_threads_before = g_threads->SetMultithreadProtected(TRUE);
     g_recorder->ReadState();
@@ -496,9 +641,32 @@ void On() {
     g_recorder->foreign = false;
     g_recorder->added.clear();
     g_reads = 0, g_exclusive = false;
+    g_seen = g_shown.load(std::memory_order_relaxed);
+    // Nothing has reached the engine slots at this point. On startup
+    // failure discard only unpublished work; never use this for a live tape.
+    auto cancel = [] {
+        recording = false;
+        g_recorder->tape = nullptr;
+        g_renderer.Discard();
+        UnhookWindowsHookEx(g_keys);
+        g_keys = nullptr;
+        g_game = 0;
+        g_window = nullptr;
+        g_threads->SetMultithreadProtected(g_threads_before);
+        g_renderer.chain1->Release();
+        g_renderer.chain1 = nullptr;
+        Suspend("cannot allocate the scene recorder or start its thread");
+    };
+    if (!g_renderer.WakeReady()) return cancel();
     recording = true;
-    NewTape();
-    g_renderer.Start();
+    try {
+        NewTape();
+        g_renderer.Start();
+    } catch (const std::bad_alloc&) {
+        return cancel();
+    } catch (const std::system_error&) {
+        return cancel();
+    }
     At<void*>(g_slot_context) = (ID3D11DeviceContext*)g_recorder, At<void*>(g_slot_chain) = (IDXGISwapChain*)g_chain;
     if (!g_entered++) Log("scene_thread: the inside of systems is drawn on its own thread");
 }
@@ -527,9 +695,13 @@ HRESULT Chain::Present(UINT interval, UINT flags) {
     if (most > 1e-5f) g_moving_until = GetTickCount64() + kMovingMs;
     g_reads = t->direct > kReads ? g_reads + 1 : 0;
     if (g_reads > kReadFrames) Fail("something reads back from the graphics card all the time");
-    if (Short()) Fail("the system is short of memory");
+    if (retry::Hidden(g_window)) Suspend(kInvisible);
+    else if (Short()) Suspend("the system is short of memory");
+    else if (Pressure(false)) Suspend("local VRAM pressure");
     BOOL exclusive = FALSE;
-    if (SUCCEEDED(real->GetFullscreenState(&exclusive, nullptr)) && exclusive) g_exclusive = true;
+    const HRESULT hr = real->GetFullscreenState(&exclusive, nullptr);
+    if (FAILED(hr)) Suspend("cannot check full screen", hr);
+    else if (exclusive) g_exclusive = true;
     g_renderer.Submit(t);
     NewTape();
     g_renderer.Owe();
@@ -542,7 +714,7 @@ HRESULT Chain::ResizeTarget(const DXGI_MODE_DESC* d) { Off("size"); return g_ren
 }  // namespace
 
 void Configure(uintptr_t base, bool on, bool idle, int hz) {
-    if (!on) g_failed = false;   // switched off and on again: another try
+    if (!on) g_reset = true;   // reset both kinds of stop on the game thread, after Off
     g_hz = hz, pause_idle = idle, g_base = base, g_on = on;
 }
 bool Wanted() { return g_on.load(std::memory_order_relaxed); }
@@ -556,6 +728,13 @@ void* Real(void* p) {
 void OnAppUpdate() {
     const bool on = g_on.load(std::memory_order_relaxed);
     if (g_drain) { Off("unload"); g_drained = !recording; return; }
+    if (g_reset.load(std::memory_order_relaxed) && !recording && g_reset.exchange(false)) {
+        g_failed = false;
+        g_retry.Reset();
+        state::systemDisplay.Reset();
+        g_view.Reset();
+        g_delay = 0, g_reason = nullptr;
+    }
     if (!on && !recording) return;
     const Address camera = PlayersCamera();
     const bool inside = camera && At<Address>(g_base, sdk::glob::g_CurrentGameState) && At<int>(camera, sdk::rt::SceneCamera_system) != -1;
@@ -564,11 +743,15 @@ void OnAppUpdate() {
         if (fault::On(fault::kForeign)) std::thread([] { g_recorder->SetPredication(nullptr, FALSE); }).join();
 #endif
         if (g_recorder->foreign) Fail("another thread uses the engine's context");
-        const char* why = !on ? "option" : At<Address>(g_base, sdk::glob::g_CurrentInGameIdler) != g_game ? "another game" : g_exclusive ? "exclusive full screen" : !InPlace() ? "it has another display" : nullptr;
-        const bool leave = why || g_failed || !inside;
+        const char* why = !on || g_reset ? "option" : At<Address>(g_base, sdk::glob::g_CurrentInGameIdler) != g_game ? "another game" : g_exclusive ? "exclusive full screen" : !InPlace() ? "it has another display" : nullptr;
+        const bool leave = why || g_failed || g_pending || !inside;
         g_renderer.Tell(leave);
         if (leave) Off(why);
-    } else if (inside && !g_failed) On();
+        else if ((g_view.First() || g_retry.Delay()) && recording) Progress();
+    } else if (inside && !g_failed && g_view.PollDue(GetTickCount64())) {
+        On();
+        if (!recording) Stopped();
+    }
 }
 void Drain() {
     if (!g_base) return;
@@ -660,8 +843,8 @@ int EffectiveRate(int native) noexcept {
 }
 std::string Stats() {
     char b[256];
-    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
-             (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000);
+    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms retry=%u)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
+             (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000, g_failed ? 0u : g_delay.load());
     return b;
 }
 }  // namespace perf::scene

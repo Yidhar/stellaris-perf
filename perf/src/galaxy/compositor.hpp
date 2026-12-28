@@ -2,6 +2,7 @@
 // Only for the consumer device. Inputs are immutable frame metadata and its own SRVs.
 // Does not inspect the game or open, release, present or wait on shared resources.
 #include "shared.hpp"
+#include "perf_retry.hpp"
 #include "shaders.hpp"
 #include <cmath>
 #include <cstddef>
@@ -11,6 +12,7 @@
 namespace perf::galaxy {
 struct Composer {
     std::string error;
+    bool transient{};
 
   private:
     static constexpr unsigned capacity = 2 * (AW / CX) * (AH / CY);
@@ -30,6 +32,8 @@ struct Composer {
     ComPtr<ID3D11DepthStencilState> noDepth;
     ComPtr<ID3D11BlendState> over;
     bool ready = false;
+    static inline ShaderBytes full, tile, world, icon, hud, under;
+    static inline bool prepared = false;
 
     // Shared layers use premultiplied RGBA for the HUD and icon layers. The
     // world alpha is scratch storage. Rebuild only the difference in sky
@@ -157,7 +161,8 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
 }
 )SHD";
 
-    bool fail(const char* op, HRESULT result = E_FAIL) {
+    bool fail(const char* op, HRESULT result = E_FAIL, bool resource = false) {
+        transient = resource && !retry::Permanent(result);
         char s[140];
         std::snprintf(s, sizeof s, "compose.%s 0x%08x", op, unsigned(result));
         error = s;
@@ -166,7 +171,7 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
     bool upload(ID3D11DeviceContext* c, ID3D11Buffer* b, const void* data, size_t n) {
         D3D11_MAPPED_SUBRESOURCE m{};
         auto h = c->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
-        if (FAILED(h)) return fail("map", h);
+        if (FAILED(h)) return fail("map", h, true);
         std::memcpy(m.pData, data, n);
         c->Unmap(b, 0);
         return true;
@@ -179,25 +184,41 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
     }
 
   public:
+    // The INI worker is the only writer. Once published, these caches are
+    // immutable even if the setting is toggled while a display is draining.
+    static HRESULT prepare() noexcept {
+        if (prepared) return S_OK;
+        constexpr UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+        const auto compile = [](ShaderBytes& code, const char* entry, const char* profile) {
+            return code.prepare(src, sizeof(src) - 1, entry, profile, flags);
+        };
+        if (!compile(full, "FullVS", "vs_5_0")) return full.result;
+        if (!compile(tile, "TileVS", "vs_5_0")) return tile.result;
+        if (!compile(world, "WorldPS", "ps_5_0")) return world.result;
+        if (!compile(icon, "IconPS", "ps_5_0")) return icon.result;
+        if (!compile(hud, "HudPS", "ps_5_0")) return hud.result;
+        if (!compile(under, "UnderPS", "ps_5_0")) return under.result;
+        prepared = true;
+        return S_OK;
+    }
     bool init(ID3D11Device* d) {
         ready = false;
         error.clear();
         if (!d || d->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return fail("feature");
-        // Exactly one display thread may own the composer. Recreate GPU
-        // state per device, but never compile the same source twice.
-        static ShaderBytes full, tile, world, icon, hud, under;
+        // No compilation on this path: prepare() has sealed all six results.
+        if (!prepared) return fail("shader preparation", E_PENDING);
         constexpr UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
         auto vs = [&](ShaderBytes& code, const char* entry, ComPtr<ID3D11VertexShader>& obj) {
             if (!code.prepare(src, sizeof(src) - 1, entry, "vs_5_0", flags)) return fail(entry, code.result);
             auto h = d->CreateVertexShader(code.bytes.data(), code.bytes.size(), nullptr,
                                            obj.ReleaseAndGetAddressOf());
-            return SUCCEEDED(h) || fail(entry, h);
+            return SUCCEEDED(h) || fail(entry, h, h == E_OUTOFMEMORY);
         };
         auto ps = [&](ShaderBytes& code, const char* entry, ComPtr<ID3D11PixelShader>& obj) {
             if (!code.prepare(src, sizeof(src) - 1, entry, "ps_5_0", flags)) return fail(entry, code.result);
             auto h = d->CreatePixelShader(code.bytes.data(), code.bytes.size(), nullptr,
                                           obj.ReleaseAndGetAddressOf());
-            return SUCCEEDED(h) || fail(entry, h);
+            return SUCCEEDED(h) || fail(entry, h, h == E_OUTOFMEMORY);
         };
         if (!vs(full, "FullVS", fullVS) || !vs(tile, "TileVS", tileVS)) return false;
         const D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -206,7 +227,7 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
             {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1}};
         auto hr = d->CreateInputLayout(layout, 3, tile.bytes.data(), tile.bytes.size(),
                                   input.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("layout", hr);
+        if (FAILED(hr)) return fail("layout", hr, hr == E_OUTOFMEMORY);
         if (!ps(world, "WorldPS", worldPS) || !ps(icon, "IconPS", iconPS) ||
             !ps(hud, "HudPS", hudPS) || !ps(under, "UnderPS", underPS))
             return false;
@@ -216,23 +237,23 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
         b.Usage = D3D11_USAGE_DYNAMIC;
         b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         hr = d->CreateBuffer(&b, nullptr, constants.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("constants", hr);
+        if (FAILED(hr)) return fail("constants", hr, true);
         b.ByteWidth = capacity * sizeof(Instance);
         b.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         hr = d->CreateBuffer(&b, nullptr, items.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("items", hr);
+        if (FAILED(hr)) return fail("items", hr, true);
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode = D3D11_FILL_SOLID;
         rs.CullMode = D3D11_CULL_NONE;
         rs.DepthClipEnable = TRUE;
         hr = d->CreateRasterizerState(&rs, raster.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("raster", hr);
+        if (FAILED(hr)) return fail("raster", hr, true);
         D3D11_DEPTH_STENCIL_DESC ds{};
         ds.DepthEnable = FALSE;
         ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
         ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
         hr = d->CreateDepthStencilState(&ds, noDepth.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("depth", hr);
+        if (FAILED(hr)) return fail("depth", hr, true);
         D3D11_BLEND_DESC bd{};
         auto& rt = bd.RenderTarget[0];
         rt.BlendEnable = TRUE;
@@ -244,7 +265,7 @@ float4 HudPS(float4 pos:SV_Position):SV_Target {
         rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
         rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         hr = d->CreateBlendState(&bd, over.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) return fail("blend", hr);
+        if (FAILED(hr)) return fail("blend", hr, true);
         return ready = true;
     }
     bool draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, const Layers& a, const Layers& b,

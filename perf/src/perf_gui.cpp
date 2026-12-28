@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_gui.hpp"
 #include "perf_hooks.hpp"
 #include "perf_engine.hpp"
@@ -216,6 +217,8 @@ bool Install(uintptr_t base) {
     const bool a = Hook(sdk::fn::NFleetUtil_CanAffordUpgrade, (void*)&AffordDetour, (void**)&g_orig_afford, "NFleetUtil::CanAffordUpgrade");
     const bool b = Hook(sdk::fn::CFleetMovementManager_CalcCanMoveTo, (void*)&CanMoveDetour, (void**)&g_orig_can_move,
                         "CFleetMovementManager::CalcCanMoveTo");
+    state::Check(state::Id::Upgrade, a, "hook");
+    state::Check(state::Id::Path, b, "hook");
     g_installed = a && b;
     return g_installed;
 }

@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_jobs.hpp"
 #include "perf_hooks.hpp"
 #include "stellaris_sdk.hpp"
@@ -238,6 +239,7 @@ bool Install(uintptr_t base) {
     if (MH_CreateHook(faction, (LPVOID)&FactionDetour, (LPVOID*)&g_orig_faction) != MH_OK ||
         MH_CreateHook(monthly, (LPVOID)&ColonyMonthlyDetour, (LPVOID*)&g_orig_colony_monthly) != MH_OK ||
         perf::EnableHook(faction) != MH_OK || perf::EnableHook(monthly) != MH_OK) {
+        state::Note(state::Id::PopFaction, state::Level::Locked, "hook");
         Log("jobs: could not hook CPopFaction::UpdateSupportAndApproval / NColonyUpdate::MonthlyUpdate; pop_faction_batch unavailable");
         return true;
     }
@@ -259,7 +261,10 @@ void SetFactionMode(int mode) {
 void SetFlushMode(int mode) {
     if (!g_installed) return;
     if (mode < 0 || mode > 2) mode = 0;
-    if (mode == 2 && !colony::SetJobsColonySkip(true)) mode = 0;
+    if (mode == 2 && !colony::SetJobsColonySkip(true)) {
+        state::Note(state::Id::PopFlush, state::Level::Locked, "colony_refresh_site");
+        mode = 0;
+    }
     if (mode != 2) colony::SetJobsColonySkip(false);
     if (g_flush_mode.exchange(mode) != mode) Log("pop_jobs_flush_first=%d", mode);
 }

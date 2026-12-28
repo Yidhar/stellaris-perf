@@ -13,8 +13,8 @@
 //   entities and particles up to date either; the time is made up for in the next (perf_render.hpp).
 // scene_keyframe_hz: frames a second asked of the main thread while nobody touches the view; otherwise at least 30.
 //
-// Anything unexpected (another thread at the context, a failed Present, an exception, content that has to be read back all
-// the time) gives the context back to the engine until the option is switched off and on again; one line in the log says why.
+// Temporary pressure and presentation failures return the context and retry after a delay. Structural errors
+// (foreign context access, playback exceptions, persistent readback) still require an explicit off/on cycle.
 namespace perf::scene {
 void Configure(uintptr_t base, bool on, bool pause_idle, int hz);
 void OnAppUpdate();                 // the game's thread, no picture being drawn

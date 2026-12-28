@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_phase.hpp"
 #include "perf_render.hpp"
 #include "perf_scene.hpp"
@@ -202,8 +203,17 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     // observations too (profiling only, never part of a simulation decision).
     int prior_stage = 0;
     if constexpr (P >= kMicro && P <= kAi) prior_stage = gateway::SetStage(P);
+    [[maybe_unused]] int prior_override_stage = -1;
+    if constexpr (P >= kMicro && P <= kAi) { prior_override_stage = override_stage; override_stage = P; }
     if constexpr (P == kMicro) micro::Begin();
     const GuiScope<(P == kGui || P == kGui2)> gui_scope;
+    // If the usual load observer was unavailable, use just one already
+    // installed GUI callback on the game thread. No polling from the worker.
+    if constexpr (P == kGui2 || P == kGui) {
+        if (!g_target_hooked[kApp] && (P == kGui2 || !g_target_hooked[kGui2]))
+            state::ObserveGame(*(const uintptr_t*)(g_base + sdk::glob::g_CurrentGameState),
+                               *(const uintptr_t*)(g_base + sdk::glob::g_CurrentInGameIdler));
+    }
     if constexpr (P == kGui2) sim_prefetch::Idle();
     const uint64_t input_start = P == kGui2 ? BeginWalk() : 0;
     SharedStats* shared = nullptr;
@@ -237,6 +247,7 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
     if constexpr (P == kGui2) EndWalk(kInputWalk, input_start);
     if constexpr (P == kMicro) micro::End();
     if constexpr (P >= kMicro && P <= kAi) gateway::SetStage(prior_stage);
+    if constexpr (P >= kMicro && P <= kAi) override_stage = prior_override_stage;
     if constexpr (P == kSave) {
         if (shared) InterlockedExchange((volatile LONG*)&shared->save_active, 0);
     }
@@ -250,6 +261,9 @@ uint64_t Detour(void* a, void* b, void* c, void* d, uint64_t e, uint64_t f, uint
 // thread shows the pictures, a pass of the main loop that will hand over none leaves it to the next (perf_render.hpp).
 using AppFn = uint64_t (*)(void* self, double a, double b, void* cameras, int n, int c, void* views, int count);
 uint64_t AppDetour(void* self, double a, double b, void* cameras, int n, int c, void* views, int count) {
+    // Publish identities only on the application thread; the log worker never looks at engine objects.
+    state::ObserveGame(*(const uintptr_t*)(g_base + sdk::glob::g_CurrentGameState),
+                       *(const uintptr_t*)(g_base + sdk::glob::g_CurrentInGameIdler));
     static double held_a = 0, held_b = 0;
     if (scene::Recording() && (uintptr_t)_ReturnAddress() == g_base + sdk::site::CGameIdler_UpdateCall + 5) {
         if (held_a + a <= render::kLongestStep && render::SpareEntities()) { held_a += a, held_b += b; return 0; }
@@ -402,10 +416,21 @@ bool Install(uintptr_t base) {
         g_target_hooked[t.phase] = true;
         ++hooked;
     }
+    state::Check(state::Id::AppUpdate,g_target_hooked[kApp],"app_update_hook");
+    state::Check(state::Id::MicroPhase,g_target_hooked[kMicro],"micro_phase_hook");
+    state::Check(state::Id::DailyPhase,g_target_hooked[kDaily],"daily_phase_hook");
+    if (!g_target_hooked[kApp]) {
+        const bool fallback = g_target_hooked[kGui2] || g_target_hooked[kGui];
+        state::Note(state::Id::LoadObserver, fallback ? state::Level::Partial : state::Level::Locked,
+                    fallback ? "app_hook_use_gui" : "no_load_hooks");
+    }
     g_ship_shared = view::ShareShips(&ShipUpdate, &g_ship_update);
     g_ship_clock = !g_ship_shared && PrepareClock(sdk::fn::CShipGraphicsManager_Update, "\x48\x8b\xc4\x48\x89\x58\x08", (void*)&ShipUpdate, (void**)&g_ship_update);
     g_tree_clock = PrepareClock(sdk::fn::CGuiGraphics_Render2dTree, "\x4d\x85\xc0\x0f\x84\x13\x04", (void*)&TreeUpdate, (void**)&g_tree_update);
     g_installed.store(hooked > 0);
+    if (!hooked) state::Note(state::Id::Phase,state::Level::Locked,"no_phase_hooks");
+    else if (hooked != int(sizeof kTargets / sizeof kTargets[0]))
+        state::Note(state::Id::Phase,state::Level::Partial,"missing_phase_hooks");
     Log("phase: %d of %d entry points hooked", hooked, (int)(sizeof kTargets / sizeof kTargets[0]));
     {
         void* const session_update = (void*)(base + sdk::fn::CSession_Update);
@@ -424,11 +449,14 @@ void SetEnabled(bool on) {
     if (g_ship_shared) view::ShipsTimer(on);
     ToggleClock(g_ship_clock, sdk::fn::CShipGraphicsManager_Update, on);
     ToggleClock(g_tree_clock, sdk::fn::CGuiGraphics_Render2dTree, on);
+    state::Clear(state::Id::PhaseSwitch);
     for (const Target& t : kTargets) {
         if ((t.phase != kSave && t.phase != kDraw) || !g_target_hooked[t.phase]) continue;
         void* p = (void*)(g_base + t.rva);
-        if ((on ? MH_EnableHook(p) : MH_DisableHook(p)) != MH_OK)
+        if ((on ? MH_EnableHook(p) : MH_DisableHook(p)) != MH_OK) {
+            state::Note(state::Id::PhaseSwitch,state::Level::Partial,"phase_switch");
             Log("phase: cannot switch profile hook %s", t.name);
+        }
     }
     if (on) g_ndays.store(0);  // a fresh table; the main thread resets its accumulators on its next tick
     g_started = false;

@@ -1,7 +1,11 @@
 #include "perf_galaxy.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_scene.hpp"
+#include "perf_retry.hpp"
+#include "perf_state.hpp"
+#include <system_error>
 #include "galaxy/capture.hpp"
+#include "galaxy/pins.hpp"
 #include "galaxy/engine.hpp"
 #include "galaxy/pose.hpp"
 
@@ -135,6 +139,7 @@ struct Capture {
         }
     }
     int priorReason = -1;
+    unsigned deviceRejects{};
     bool sawVisible{};
     ULONGLONG parkedUntil{};
     double lastPoll = 0.;
@@ -187,10 +192,7 @@ struct Capture {
                     continue;
                 pending &= ~(1u << i);
                 auto& slot = shared.slots[i];
-                if (rc == Device) {
-                    shared.fatal = true;
-                    ReportFailure("GPU publication event or metadata");
-                }
+                if (rc == Device && !shared.fatal) shared.fail("invalid GPU metadata", false);
                 const bool current = slot.data.epoch == shared.epoch.load() && Requested() && !shared.fatal;
                 if (current && !rc) {
                     shared.valid = true;
@@ -526,6 +528,10 @@ struct Capture {
         row = {end,   s.work + end - t,    s.wait + end - t, serial, shared.rate,
                s.bad, int(shared.visible), s.groups,         s.hud};
         gpu->Reset();
+        // A rejected graph is a per-frame fallback, not proof of device
+        // removal. Persistent capture failures need a fresh producer.
+        if (!(s.bad & Device)) deviceRejects = 0;
+        else if (++deviceRejects >= 4 && !shared.fatal) shared.fail("repeated capture rejection", true);
         if (s.bad) {
             invalidate();
             report(row);
@@ -543,6 +549,17 @@ double cameraClock{};
 unsigned stableFrames{}, lastWidth{}, lastHeight{}, restartCount{};
 IDXGISwapChain* priorChain{};
 bool latched{}, wasRequested{};
+retry::Backoff recovery;
+retry::WindowGate visibility;
+void pauseWindow(bool occluded) {
+    recovery.Interrupt();
+    restartCount = 0;
+    if (visibility.Pause(occluded)) {
+        state::galaxyDisplay.Pause(occluded);
+        Log("galaxy: paused, window not visible");
+    }
+}
+char previousFault[192]{};
 thread_local bool markedMap{};
 
 // Report transitions, not a message per frame while the same view is up.
@@ -573,8 +590,26 @@ bool same(const Capture& c, const Source& s) {
     return s.count == 1 && s.game && s.idler && c.chain == s.chain && c.game == s.game && c.idler == s.idler &&
            c.revision == Revision() && !c.shared.recreate && !c.shared.fatal && Requested();
 }
-void stop(bool fault) {
-    latched |= fault;
+void schedule(const char* cause, bool transient) {
+    if (latched) return;
+    if (!transient) {
+        latched = true;
+        state::galaxyDisplay.Fail(cause);
+        ReportFailure(cause);
+        return;
+    }
+    auto old = recovery.Delay();
+    restartCount = 0;
+    visibility.NewFailure();
+    const unsigned delay = recovery.Fail(GetTickCount64());
+    state::galaxyDisplay.Fail(cause,delay);
+    if (old != delay || std::strcmp(previousFault, cause) != 0) {
+        Log("galaxy: native (%s); retry in %u s", cause, delay);
+        std::snprintf(previousFault, sizeof previousFault, "%s", cause);
+    }
+}
+void stop() {
+    recovery.Interrupt();
     stableFrames = 0;
     if (!instance)
         return;
@@ -585,11 +620,28 @@ void stop(bool fault) {
             return;
         sh.worker.join();
     }
-    Log("galaxy: stopped displays=%d rejected=%d no_slot=%d busy=%d", sh.count.load(), sh.failures.load(),
-        sh.miss.load(), sh.busy.load());
+    // A retiring display can take several native frames to exit. Read its
+    // diagnostic once after it is gone; never charge multiple failures.
+    if (Requested() && instance->revision == Revision()) {
+        if (sh.permanent) schedule(sh.reason, false);
+        else if (sh.invisible) pauseWindow(sh.occluded);
+        else if (sh.fatal) schedule(sh.reason, true);
+    }
+    if (!sh.fatal || sh.count.load())
+        Log("galaxy: stopped displays=%d rejected=%d no_slot=%d busy=%d", sh.count.load(), sh.failures.load(),
+            sh.miss.load(), sh.busy.load());
+    pins::Release();
     delete instance;
     instance = nullptr;
     live = false;
+}
+void failure(const char* reason, bool transient) {
+    if (instance) instance->shared.fail(reason, transient);
+    else {
+        live = false;
+        schedule(reason, transient);
+    }
+    stop();
 }
 void startup(const Source& s, HWND window) {
     live = true;
@@ -608,9 +660,8 @@ void startup(const Source& s, HWND window) {
         f.data.roots.reserve(MaxRoots);
     c.gpu = Gpu::Create(c.shared, s.chain);
     if (!c.gpu) {
-        if (!c.shared.fatal)
-            ReportFailure("cannot create producer");
-        stop(true);
+        if (!c.shared.fatal) c.shared.fail("cannot create producer", false);
+        stop();
         return;
     }
     c.shared.worker = std::thread(&Shared::dispatch, &c.shared);
@@ -627,6 +678,10 @@ void afterPresent(Address renderer, bool ok) {
         away = false;
         nativeUntil = 0;
         latched = false;
+        previousFault[0] = 0;
+        recovery.Reset();
+        state::galaxyDisplay.Reset();
+        visibility.Reset();
         restartCount = 0;
         stableFrames = 0;
     }
@@ -635,30 +690,31 @@ void afterPresent(Address renderer, bool ok) {
         if (!instance && wasRequested)
             Log("galaxy: stopped (native)");
         wasRequested = false;
-        stop(false);
+        stop();
         return;
     }
     observing = true;
     wasRequested = true;
-    if (latched || !ok) {
-        if (!latched)
-            ReportFailure("native presentation failed");
-        stop(true);
+    if (instance && (instance->shared.stop || instance->shared.fatal || instance->shared.recreate)) {
+        stop();
         return;
     }
+    if (latched || (!instance && !visibility.PollDue(GetTickCount64()))) return;
     Source s = inspect(renderer);
-    if (instance && (instance->shared.stop || !same(*instance, s))) {
-        if (!instance->shared.stop && !instance->shared.fatal)
-            Native("scene");
-        stop(instance->shared.fatal.load());
+    if (instance && !same(*instance, s)) {
+        Native("scene");
+        stop();
         return;
     }
     if (!s.chain || !s.game || !s.idler) {
         Native("scene");
-        stop(false);
+        stop();
         return;
     }
-    if (!hint && !instance) {
+    // A minimized map may stop emitting map pins. Keep observing edges
+    // while cooling down, but never probe the chain owned by scene playback.
+    const bool noMap = !instance && !hint;
+    if (!instance && (scene::Recording() || (noMap && recovery.Ready(GetTickCount64())))) {
         Native("system");
         stableFrames = 0;
         away = true;
@@ -668,32 +724,65 @@ void afterPresent(Address renderer, bool ok) {
     DWORD pid = 0;
     BOOL fs = TRUE;
     if (s.count != 1 || FAILED(s.chain->GetDesc(&desc)) || !desc.Windowed || !desc.OutputWindow ||
-        !GetWindowThreadProcessId(desc.OutputWindow, &pid) || pid != GetCurrentProcessId() ||
-        FAILED(s.chain->GetFullscreenState(&fs, nullptr)) || fs || IsIconic(desc.OutputWindow) ||
-        !IsWindowVisible(desc.OutputWindow)) {
+        !GetWindowThreadProcessId(desc.OutputWindow, &pid) || pid != GetCurrentProcessId()) {
         Native("window");
-        stop(false);
+        if (instance) failure("window unavailable", true);
+        else {
+            visibility.Later(GetTickCount64());
+            stop();
+        }
+        return;
+    }
+    const HRESULT status = instance ? (retry::Hidden(desc.OutputWindow) ? DXGI_STATUS_OCCLUDED : S_OK) :
+        visibility.Check(recovery, GetTickCount64(), desc.OutputWindow, s.chain);
+    if (status != S_OK) {
+        if (status == DXGI_STATUS_OCCLUDED) {
+            pauseWindow(false);
+            stop();
+        } else if (FAILED(status)) failure("cannot test visibility", !retry::Permanent(status));
+        return;
+    }
+    if (noMap) {
+        stableFrames = 0;
+        away = true;
+        return;
+    }
+    if (!ok) {
+        ComPtr<ID3D11Device> device;
+        const bool removed = SUCCEEDED(s.chain->GetDevice(IID_PPV_ARGS(&device))) &&
+                             FAILED(device->GetDeviceRemovedReason());
+        failure(removed ? "native device lost" : "native presentation failed", !removed);
+        return;
+    }
+    if (FAILED(s.chain->GetFullscreenState(&fs, nullptr)) || fs) {
+        Native("window");
+        if (instance) failure("window unavailable", true);
+        else stop();
         return;
     }
     ComPtr<ID3D11Texture2D> bb;
-    if (FAILED(s.chain->GetBuffer(0, IID_PPV_ARGS(&bb)))) {
-        ReportFailure("back buffer unavailable");
-        stop(true);
+    const HRESULT buffer = s.chain->GetBuffer(0, IID_PPV_ARGS(&bb));
+    if (FAILED(buffer)) {
+        failure("back buffer unavailable", !retry::Permanent(buffer));
         return;
     }
     D3D11_TEXTURE2D_DESC d{};
     bb->GetDesc(&d);
-    if (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM || d.Width < 640 || d.Height < 360 || d.Width > 7680 ||
-        d.Height > 4320) {
-        ReportFailure("unsupported back buffer");
-        stop(true);
+    if (d.Width < 640 || d.Height < 360 || d.Width > 7680 || d.Height > 4320) {
+        Native("size");
+        if (instance) failure("temporary back buffer size", true);
+        else stop();
+        return;
+    }
+    if (d.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+        failure("unsupported back buffer", false);
         return;
     }
     // Only an ordinary change of view on the *same* device and game may
     // keep a pool. Never pin a swap-chain buffer between engine frames.
     if (instance && (int(d.Width) != W || int(d.Height) != H || desc.OutputWindow != instance->shared.window)) {
         Native("size");
-        stop(false);
+        stop();
         return;
     }
     if (!hint) {
@@ -703,6 +792,7 @@ void afterPresent(Address renderer, bool ok) {
         auto& c = *instance;
         const auto tick = GetTickCount64();
         if (!c.parkedUntil) {
+            recovery.Interrupt();
             c.parkedUntil = tick + ParkMs;
             c.shared.valid = false;
             c.shared.rate = 0;
@@ -714,9 +804,9 @@ void afterPresent(Address renderer, bool ok) {
         // Input identities and slot data from this epoch are never reused.
         c.poll();
         if (!c.gpu->WithinBudget() || c.shared.fatal)
-            stop(true);
+            stop();
         else if (tick >= c.parkedUntil)
-            stop(false);
+            stop();
         return;
     }
     if (away) {
@@ -737,12 +827,13 @@ void afterPresent(Address renderer, bool ok) {
         if (++stableFrames < 4)
             return;
         if (++restartCount > 2) {
-            ReportFailure("unstable display, toggle to retry");
-            stop(true);
+            restartCount = 0;
+            failure("unstable display", true);
             return;
         }
         W = int(d.Width);
         H = int(d.Height);
+        visibility.Starting(GetTickCount64());
         startup(s, desc.OutputWindow);
         return;
     }
@@ -752,12 +843,22 @@ void afterPresent(Address renderer, bool ok) {
     const bool showing = sh.visible && sh.valid;
     if (showing) {
         lastNative = nullptr;
+        if (visibility.First() || recovery.Delay()) {
+            const auto tick = GetTickCount64();
+            const bool resumed = visibility.Presented(tick);
+            if (recovery.Success(tick) || resumed) {
+                state::galaxyDisplay.Resume();
+                Log("galaxy: recovered, presenting again");
+                previousFault[0] = 0;
+            }
+        }
         if (!c.sawVisible || c.previousRate != unsigned(RequestedRate())) {
             Log("galaxy: visible=1 hz=%d displays=%d", RequestedRate(), sh.count.load());
             c.previousRate = unsigned(RequestedRate());
         }
         restartCount = 0;
     }
+    if (!showing) recovery.Interrupt();
     c.sawVisible = showing;
     c.begin();
 }
@@ -791,20 +892,36 @@ void SourcePresent(Address renderer) noexcept {
             instance->retire();
         else
             instance->seal();
+    } catch (const std::bad_alloc&) {
+        failure("seal allocation", true);
     } catch (...) {
-        ReportFailure("seal exception");
-        stop(true);
+        failure("seal exception", false);
     }
 }
 void SourceReturned(Address renderer, bool ok) noexcept {
     try {
         afterPresent(renderer, ok);
+    } catch (const std::bad_alloc&) {
+        failure("capture allocation", true);
+    } catch (const std::system_error&) {
+        failure("display thread creation", true);
     } catch (...) {
-        ReportFailure("capture initialization");
-        stop(true);
-        if (!instance)
-            live = false;
+        failure("capture initialization", false);
     }
+}
+bool pins::Accept(void* context) {
+    if (!instance || instance->writing < 0 || !instance->sawVisible) return false;
+    // A scene recorder must not be bypassed, even on a transition frame.
+    if (scene::Recording() || scene::Real(context) != context ||
+        !instance->shared.valid || !instance->shared.visible || instance->shared.stop || instance->shared.fatal ||
+        instance->revision != Revision() ||
+        instance->game != Read<Address>(image, sdk::glob::g_CurrentGameState) ||
+        instance->idler != Read<Address>(image, sdk::glob::g_CurrentInGameIdler)) return false;
+    auto& s = instance->scene;
+    return s.pins == 1 && !s.overlay && s.sky && !s.bad && instance->gpu->Matches(context);
+}
+void pins::Credit(unsigned n) {
+    instance->scene.pins += n;
 }
 void Camera(Address self, float dt) noexcept {
     if (!instance || instance->writing < 0 || !self)
@@ -849,6 +966,9 @@ void CaptureDraw(Address self, Address pc, const Draw& d) noexcept {
     auto start = c.shared.profile ? now() : 0.;
     try {
         DrawChecked(&c, self, pc, d);
+    } catch (const std::bad_alloc&) {
+        c.shared.fail("capture draw allocation", true);
+        c.scene.bad |= InvalidGraph;
     } catch (...) {
         c.scene.bad |= InvalidGraph;
     }

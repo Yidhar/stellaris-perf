@@ -188,6 +188,7 @@ bool Evaluate(const void* rules, const void* system) {
         ++x->n[Checked];
         if (bool(old & 1) != answer) {
             ++x->n[Mismatch];
+            ::perf::state::Note(::perf::state::Id::Storm, ::perf::state::Level::Locked, "verification");
             if (!broken.exchange(true)) Log("sensor_storm_once divergence id=%u epoch=%llu expected=%d engine=%d",
                 id, x->epoch >> 33, int(old & 1), int(answer));
         }
@@ -236,6 +237,7 @@ void Parallel(void* range, uintptr_t b, unsigned count, uintptr_t d) {
     if (serial == INT32_MAX) {
         Log("sensor_storm_once: epoch exhausted, using native calls");
         broken.store(true);
+        ::perf::state::Note(::perf::state::Id::Storm, ::perf::state::Level::Locked, "epoch_exhausted");
         native_dispatch(range, b, count, d);
         return;
     }
@@ -277,6 +279,7 @@ void Parallel(void* range, uintptr_t b, unsigned count, uintptr_t d) {
         if (before != Rng()) ++dispatchChanges;
         if (dispatchChanges.load() || Counts::Sum(Mismatch) || Counts::Sum(Random)) {
             broken.store(true);
+            ::perf::state::Note(::perf::state::Id::Storm, ::perf::state::Level::Locked, "verification");
             Log("sensor_storm_once: verification failed, using native calls");
         }
     }

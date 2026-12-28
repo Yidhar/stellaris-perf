@@ -1,3 +1,10 @@
+#include "perf_state.hpp"
+#include "path_proof.hpp"
+#include "proof_edges.hpp"
+#include <exception>
+#include "perf_ai.hpp"
+#include "perf_autodesign.hpp"
+#include "fleet_prefix.hpp"
 #include "perf_gateway.hpp"
 #include "gateway_index.hpp"
 #include "border_prefix.hpp"
@@ -269,6 +276,8 @@ struct Verification {
     Solution& selected() { return shadow ? candidate : ref; }
 };
 thread_local Verification* verification;
+#include "military_border.hpp"
+#include "star_sources.hpp"
 
 // Only this finalizer publishes country-cache subpaths. Both passes run the
 // actual search. The trial materializes its sequence in private memory instead
@@ -286,9 +295,13 @@ static Ptr shadowDistance(Verification& v,Ptr result,Ptr node) {
 }
 extern "C" Ptr GatewayFinishDistance(Ptr result, Ptr node, Ptr arg, Ptr path, Ptr unused, Ptr cache, Ptr lock,
                                      Ptr nodes,const uint8_t* flags,unsigned count,uintptr_t ret) {
+    if (ret==image+sdk::site::StarRoute_Materialize+sdk::rt::FleetSource_callSize && star::job)
+        star::Finish(result,node,path,cache,lock,nodes,flags,count);
     if (ret!=image+sdk::site::CountryBypass_Materialize+5)
         return country_finish(result,node,arg,path,unused,cache,lock);
     auto* v = verification;
+    if (military::active && depth==1)
+        military::active->finish(path,node,cache,lock,nodes,flags,count);
     if (reuse && reuse->capture && depth==1 && cache==reuse->table && lock==reuse->guard) {
         reuse->built=prefix.take(nodes,flags,count,node,slot(reuse->a),slot(reuse->b),
                                 reuse->a,reuse->b,reuse->owner,cache,lock);
@@ -308,6 +321,7 @@ extern "C" Ptr GatewayFinishDistance(Ptr result, Ptr node, Ptr arg, Ptr path, Pt
 }
 Ptr ObserveWrite(Ptr table, Ptr result, Id hash, const u* key, Ptr value) {
     const auto site=(uintptr_t)_ReturnAddress()-image;
+    if (star::batch && star::batch->arm==2)star::Observe(site,table,key,value);
     if ((verification && !verification->fleet && !verification->shadow &&
          site==sdk::site::BorderBypass_Insert+5) ||
         (asking && asking->negative && site==sdk::site::BorderBypass_NoPath+5)) {
@@ -321,7 +335,10 @@ Ptr ObserveWrite(Ptr table, Ptr result, Id hash, const u* key, Ptr value) {
     }
     return cache_emplace(table,result,hash,key,value);
 }
+#include "perf_fleet_sources.hpp"
+#include "failed_path.hpp"
 const void* FinishFleet(Ptr node, Ptr arg, Ptr path) {
+    sources::Finish(uintptr_t(node),uintptr_t(path),uintptr_t(_ReturnAddress()));
     auto* v = verification;
     if (v && v->fleet && (uintptr_t)_ReturnAddress() == image + sdk::site::FleetBypass_Materialize + 5) {
         if (v->time_first) v->end=now();
@@ -633,9 +650,15 @@ Ptr measure(Ptr result, const Request& q, Run run, Reuse* plan=nullptr) {
     --depth;
     return ret;
 }
+#include "military_run.hpp"
 Ptr SearchCountry(Ptr result, Ptr a, Ptr b, Ptr path, Ptr* owner, Ptr cache, Ptr lock) {
     if (cache_miss) *cache_miss=true;
     const Request request{a,b,path,owner?*owner:nullptr,nullptr,cache,lock,(uintptr_t)_ReturnAddress()-image};
+    if (sources::week && sources::week->route) {
+        return military::run(result,request,owner,[&](){
+            return measure<false>(result,request,[&](Ptr r) {return country_search(r,a,b,path,owner,cache,lock);});
+        });
+    }
     if (!asking || depth || pair_mode<0 || request.caller!=sdk::site::BorderBypass_Miss+5 ||
         asking->owner!=request.country || asking->source!=a || asking->target!=b ||
         !request.country || !a || !b || !cache || !lock || !path || a==b) {
@@ -665,7 +688,9 @@ Ptr SearchCountry(Ptr result, Ptr a, Ptr b, Ptr path, Ptr* owner, Ptr cache, Ptr
 }
 Ptr SearchFleet(Ptr result, Ptr a, Ptr b, Ptr path, Ptr data, Ptr* owner) {
     const Request request{a,b,path,owner?*owner:nullptr,data,nullptr,nullptr,(uintptr_t)_ReturnAddress()-image};
-    return measure<true>(result,request,[&](Ptr r) { return fleet_search(r,a,b,path,data,owner); });
+    auto run=[&](){return measure<true>(result,request,[&](Ptr r){return fleet_search(r,a,b,path,data,owner);});};
+    if (failed_path::can(request.caller)) return failed_path::kernel(result,a,b,path,data,owner,run);
+    return sources::RequestPath(request.caller+image,result,a,b,path,data,owner,run);
 }
 
 template<bool Use>
@@ -702,6 +727,27 @@ uint8_t GatewayCountry(const void* set, const Id* target, const void* source, Pt
 int SetStage(int stage) { return phase.exchange(stage,std::memory_order_relaxed); }
 
 void Install(uintptr_t base) {
+    struct Audit {
+        ~Audit() {
+            state::Check(state::Id::Gateway, installed);
+            state::Check(state::Id::FailedPath, installed, "gateway_hook");
+            state::Check(state::Id::Border, sources_installed);
+            state::Check(state::Id::StarSources, star::ready,
+                !star::armed ? "not_prepared" : !installed ? "gateway_hook" :
+                !sources_installed ? "border_hooks" : "hook_or_layout");
+            // Military has no independent installer: Border and FleetSources
+            // cover both hooks, including the shared WeekEntry rejection.
+            state::Check(state::Id::Prune, prune_installed);
+            // A failed gateway install returns before sources::Install. Both
+            // fleet options need its entry points, not the border/prune hooks.
+            state::Check(state::Id::FleetSources, sources::ready,
+                !sources::armed ? "not_prepared" : !installed ? "gateway_hook" : "hook_or_layout");
+            state::Check(state::Id::BypassAccess, sources::accessReady,
+                !sources::enableAccess ? "not_prepared" : !installed ? "gateway_hook" :
+                !sources::ready ? "fleet_hooks" : "hook_or_layout");
+            state::BypassProof(sources::accessReady, sources::pure::pairedReady, sources::pure::closedReady);
+        }
+    } audit;
     image=base;
     dir=LogDirectory();
     LARGE_INTEGER q{};
@@ -803,6 +849,9 @@ void Install(uintptr_t base) {
                           "gateway_prune unavailable: machine code, writer or row hook changed");
     if (!sources_installed) Log("border_sources unavailable: kernel, writer, call or hook validation failed");
     else Log("border_sources: country-only settled prefix, native writer and cache insert verified");
+    if (sources::armed) sources::Install();
+    if (star::armed) star::Install();
+    failed_path::install();
     Log("gateway_index: two search kernels, two solution writers and four membership calls validated");
 }
 
@@ -813,12 +862,19 @@ void Apply(int setting, int detail, int sources, int prune) {
         file=_wfsopen((dir+L"\\gateway_trace.bin").c_str(),L"wb",_SH_DENYNO);
         if (file) setvbuf(file,nullptr,_IOFBF,1<<20);
         ReleaseSRWLockExclusive(&trace_lock);
-        if (!file) { Log("gateway trace open failed");detail=1; }
+        if (!file) {
+            state::Note(state::Id::GatewayTrace,state::Level::Partial,"trace_open");
+            Log("gateway trace open failed");detail=1;
+        }
     }
     profile.store(detail>=0 && detail<=2?detail:0);
+    if (file) state::Clear(state::Id::GatewayTrace);
     source_mode.store(sources_installed && sources>=0 && sources<=2?sources:0);
     prune_mode.store(prune_installed && prune>=0 && prune<=2?prune:0);
     mode.store(setting>=0 && setting<=2?setting:0);
+    state::RouteModes(mode.load(), prune_mode.load(), profile.load());
+    state::Dependency(state::Id::FleetVerify, mode.load()!=2 && prune_mode.load()!=2 && source_mode.load()!=2,
+                      "gateway_verify");
 }
 void Publish() {
     if (!installed || (!profile.load() && mode.load()!=2 && source_mode.load()!=2 && prune_mode.load()!=2 && !file)) return;
@@ -889,7 +945,48 @@ std::string Stats() {
              row_stats[2].verified.load(),row_stats[2].bad.load());
     return std::string(s)+b+p;
 }
+void PrepareStar(int level){star::armed=star::validMode(level)!=0;}
+void ApplyStar(int level){star::Apply(level);}
+std::string StarStats(){return star::Stats();}
+void PrepareMilitary(int value){
+    if(value==1 || value==2)sources::armed=true;
+}
+void ApplyMilitary(int value){
+    int level=sources_installed && sources::ready && (value==1||value==2)?value:0;
+    if(military::requested.exchange(level)!=level)++sources::revision;
+}
+std::string MilitaryStats(){
+    using namespace military;
+    return "military_border_sources="+std::to_string(requested.load())+
+        "(eligible="+std::to_string(runs.load())+" hits="+std::to_string(matched.load())+" built="+std::to_string(copied.load())+
+        " skipped="+std::to_string(falls.load())+" checked="+std::to_string(checked.load())+
+        " steps="+std::to_string(nodes.load())+" writes="+std::to_string(writeCount.load())+" mismatch="+std::to_string(bad.load())+
+        " disabled="+std::to_string(int(failed.load()||!sources_installed||!sources::ready))+")";
+}
+void PrepareFleet(int paths,int access) {
+    sources::enableAccess=access==1 || access==2;
+    sources::armed=paths==1 || paths==2 || sources::enableAccess;
+}
+void ApplyFleet(int level,int endpoints) {
+    if ((level && !sources::ready) || (endpoints && !sources::accessReady))
+        Log("fleet search options: enable before launch and check signatures");
+    constexpr int maxMode=2;
+    const int arm=sources::ready && level>=0 && level<=maxMode ? level:0;
+    if(sources::setting.exchange(arm)!=arm)++sources::revision;
+    const int use=sources::accessReady && endpoints>=0 && endpoints<=maxMode ? endpoints:0;
+    if(sources::accessSetting.exchange(use)!=use)++sources::revision;
+    state::Dependency(state::Id::ProofFleetVerify, arm!=2 && use!=2, "fleet_verify");
+}
+void ApplyProof(int level) {
+    failed_path::requested.store(level==1 || level==2 ? level : 0);
+}
+std::string FleetStats(){return sources::Stats()+failed_path::stats();}
 void Drain() {
+    military::requested=0;
+    star::Drain();
+    sources::setting=0;
+    sources::accessSetting=0;
+    while(sources::busy.load()) Sleep(1);
     prune_mode=0;
     source_mode=0;
     mode=0;

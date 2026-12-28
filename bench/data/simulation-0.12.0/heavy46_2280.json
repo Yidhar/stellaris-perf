@@ -1,0 +1,38 @@
+[
+{
+"version": "0.11.0",
+"days": 59,
+"ms_per_day": 701.3,
+"ms_per_day_without_frames_over_1500": 602.4,
+"frames_per_s": 17.1,
+"longest_ms": 5837.9,
+"names": 65535
+},
+{
+"version": "0.12.0",
+"days": 59,
+"ms_per_day": 496.7,
+"ms_per_day_without_frames_over_1500": 496.7,
+"frames_per_s": 20.2,
+"longest_ms": 888.3,
+"names": 58806
+},
+{
+"version": "0.12.0",
+"days": 59,
+"ms_per_day": 510.5,
+"ms_per_day_without_frames_over_1500": 510.5,
+"frames_per_s": 19.7,
+"longest_ms": 1070.5,
+"names": 58810
+},
+{
+"version": "0.11.0",
+"days": 59,
+"ms_per_day": 602.1,
+"ms_per_day_without_frames_over_1500": 602.1,
+"frames_per_s": 17.3,
+"longest_ms": 860.7,
+"names": 65535
+}
+]

@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_fleet.hpp"
 #include "perf_scene.hpp"
@@ -869,6 +870,7 @@ void Release() {   // the engine takes over from here; the shells hold everythin
 }
 void Exhaust(bool allowed, float rate);
 void Fail(const char* what) {
+    ::perf::state::Note(::perf::state::Id::Flock, ::perf::state::Level::Locked, "worker_or_integrity");
     Add(g_total.faults, 1);
     g_broken = true;
     Settle();
@@ -1336,6 +1338,7 @@ void Install(uintptr_t base) {
     g_base = base;
     g_sin = (MathFn)(base + sdk::glob::Flight_Sin), g_cos = (MathFn)(base + sdk::glob::Flight_Cos), g_atan2 = (Math2Fn)(base + sdk::glob::Flight_Atan2);
     g_ready = Same() && MH_CreateHook((void*)(base + sdk::fn::Particle_EntityUpdate), (void*)&EntitiesDetour, (void**)&g_entities) == MH_OK;
+    state::Check(state::Id::Flock, g_ready);
     Log("craft_display: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
@@ -1347,6 +1350,8 @@ void Apply(int mode, const boids::Params& params) {
     }
     if (mode && !g_on) {
         g_on = view::ShareCrafts() && MH_EnableHook((void*)(g_base + sdk::fn::Particle_EntityUpdate)) == MH_OK;
+        if (!g_on) ::perf::state::Note(::perf::state::Id::FlockEnable, ::perf::state::Level::Locked, "enable");
+        else state::Clear(state::Id::FlockEnable);
         if (!g_on) Log("craft_display: the hooks could not be enabled"), mode = 0;
     }
     if (!mode && g_on) {
@@ -1372,6 +1377,7 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
     if (g_resident && (want != g_mode || !whole)) {
         if (g_manager == manager && Now(manager, dt) && g_system == At<uint32_t>(manager)) Renew(List(manager)), Settle();
         else Forgotten(), exhaust::Clear();
+        if (!whole) ::perf::state::Note(::perf::state::Id::Flock, ::perf::state::Level::Locked, "worker_fault");
         if (!whole) g_broken = true, Log("craft_display: a fault while flying the crafts; off until the next start");
     }
     if (!whole) return Update(manager, dt, engine);
@@ -1436,7 +1442,17 @@ bool Update(uintptr_t manager, float dt, void (*engine)(uintptr_t, float)) {
     const bool paused = g_now.paused;
     const float rate = paused ? 0.f : ((float (*)(Address))(g_base + sdk::fn::Flight_PictureRate))(g_now.idler);
     exhaust::Advance((double)dt * rate);
-    if (!l.count) { if (g_resident) DropRows(); Prune(); Strays(manager, g_now.dt); return true; }
+    if (!l.count) {
+        if (g_resident) DropRows();
+        Prune();
+        // Acknowledge an off request only after Finish/Renew, resident teardown and pruning
+        // (the first frame in a system can know entities not yet in slots).
+        if (exhaust::On() && !exhaust::Asked() && !g_resident && !g_working && !g_newest && !g_rows_used &&
+            g_slots.empty() && g_shells.empty() && g_detaching.empty() && !exhaust::Count())
+            Exhaust(true, rate);
+        Strays(manager, g_now.dt);
+        return true;
+    }
     if (g_resident && !Wanted()) Settle();
     if (!(g_resident ? Gather() : Scan())) { Fail("a fault while reading the crafts"); engine(manager, dt); return true; }
     int again = 0;

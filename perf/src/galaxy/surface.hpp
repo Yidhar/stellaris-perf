@@ -1,6 +1,8 @@
 #pragma once
 
 #include "shared.hpp"
+#include "perf_retry.hpp"
+#include "perf_fault.hpp"
 
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -23,7 +25,7 @@ class Surface {
     LONG clientW{}, clientH{};
     HANDLE latency{}, timer{};
     Q freq{}, period{}, next{};
-    unsigned misses{};
+    Q missedSince{};
     bool com{}, submitted{};
     ComPtr<IDCompositionDevice> dcomp;
     ComPtr<IDCompositionTarget> target;
@@ -44,6 +46,8 @@ class Surface {
     }
 
     bool failure(const char* where, HRESULT hr) {
+        transient = !retry::Permanent(hr) && hr != E_UNEXPECTED &&
+                    (!dev || SUCCEEDED(dev->GetDeviceRemovedReason()));
         std::snprintf(error, sizeof(error), "display: %s (0x%08lX)", where, static_cast<unsigned long>(hr));
         return false;
     }
@@ -85,7 +89,7 @@ class Surface {
     ComPtr<ID3D11RenderTargetView> rtv;
     double periodMs{};
     char error[192]{};
-    bool visible{};
+    bool visible{}, transient{};
 
     Surface() = default;
     Surface(const Surface&) = delete;
@@ -118,7 +122,7 @@ class Surface {
         DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
         if (!hwnd || !IsWindow(hwnd) || !tid || pid != GetCurrentProcessId() || (!first && winTid != tid))
             return Status::Lost;
-        if (IsIconic(hwnd) || !IsWindowVisible(hwnd)) return Status::Hidden;
+        if (retry::Hidden(hwnd)) return Status::Hidden;
         RECT rc{};
         if (!GetClientRect(hwnd, &rc)) return Status::Lost;
         LONG w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -222,14 +226,28 @@ class Surface {
 
     bool pace() {
         DWORD maxwait = DWORD(std::ceil(periodMs * 2.0)) + 3;
-        DWORD wait = WaitForSingleObject(latency, visible && submitted ? maxwait : 0);
-        if (wait == WAIT_TIMEOUT) {
-            if (visible && submitted && ++misses >= 4) return failure("latency timeout", DXGI_ERROR_WAIT_TIMEOUT);
-        } else if (wait != WAIT_OBJECT_0)
+        // A missing latency signal does not imply that Present is failing.
+        // The old four waits varied with refresh rate. Keep submitting without
+        // blocking the owner, and bound the whole outage by elapsed time.
+        const bool live = visible && submitted;
+        const Q before = clockQ();
+        DWORD wait;
+#ifdef PERF_TEST_FAULTS
+        if (live && fault::On(fault::kLatency)) {
+            Sleep(maxwait);
+            wait = WAIT_TIMEOUT;
+        } else
+#endif
+        wait = WaitForSingleObject(latency, live ? maxwait : 0);
+        Q now = clockQ();
+        if (live && wait == WAIT_TIMEOUT) {
+            if (!missedSince) missedSince = before;
+            if ((now - missedSince) * 1000 >= freq * 550)
+                return failure("latency timeout", DXGI_ERROR_WAIT_TIMEOUT);
+        } else if (wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT)
             return failure("latency wait", E_HANDLE);
         else
-            misses = 0;
-        Q now = clockQ();
+            missedSince = 0;
         if (next && (!visible || !submitted || now + period / 3 < next) && !delayTo(next))
             return failure("pacing timer", E_HANDLE);
         Q done = clockQ();
@@ -242,10 +260,11 @@ class Surface {
     }
 
     HRESULT present() {
-        HRESULT hr = SubmitDisplay(swap.Get());
+        HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
+                     fault::On(fault::kTransientPresent) ? E_FAIL : SubmitDisplay(swap.Get());
         if (hr == S_OK)
             submitted = true;
-        else if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
+        else if (hr != DXGI_ERROR_WAS_STILL_DRAWING && hr != DXGI_STATUS_OCCLUDED)
             failure("secondary Present", hr);
         return hr;
     }
@@ -264,7 +283,7 @@ class Surface {
         if (!on) {
             submitted = false;
             next = 0;
-            misses = 0;
+            missedSince = 0;
         }
         return true;
     }

@@ -7,6 +7,8 @@ void SetMarket(int mode);
 bool MarketAllowed();
 void Apply(int optimize,int profile,int batch,int available);
 void SyncAvailableAtTick();
+void SetDefaults(int mode);
+void SyncDefaultsAtTick();
 bool NeedsAiContext();
 void Publish(double ms_per_cycle);
 std::string Stats(double ms_per_cycle = 0);

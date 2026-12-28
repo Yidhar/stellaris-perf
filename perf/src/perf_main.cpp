@@ -12,13 +12,19 @@
 // Unloading: never FreeLibrary this DLL from outside while the game runs; a game thread may be inside a detour. Signal the
 // event Local\stellaris_perf_unload_<pid> instead (bench/scripts/dllctl.py unload perf): the worker removes the
 // hooks, waits for in-flight calls to drain and unloads the DLL itself.
+#include "perf_state.hpp"
+#include "perf_ai.hpp"
 #include "perf_autodesign.hpp"
+#include "perf_exhaust.hpp"
 #include "perf_micro.hpp"
+#include "perf_gateway.hpp"
 #include "perf_fault.hpp"
 #include "perf_galaxy.hpp"
 #include "perf_scene.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_startup.hpp"
+#include "perf_name_ids.hpp"
+#include "perf_name_wide.hpp"
 
 #include <windows.h>
 #include <atomic>
@@ -124,6 +130,8 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.startup_script_reader = GetPrivateProfileIntW(L"perf", L"startup_script_reader", 1, p);
     s.tooltip_cache = GetPrivateProfileIntW(L"perf", L"tooltip_cache", 1, p);
     s.tooltip_cache_ms = GetPrivateProfileIntW(L"perf", L"tooltip_cache_ms", 250, p);
+    s.variable_names = GetPrivateProfileIntW(L"perf", L"variable_names", 1, p);
+    s.name_id_guard = GetPrivateProfileIntW(L"perf", L"name_id_guard", 1, p) == 1;
     s.flag_simd = GetPrivateProfileIntW(L"perf", L"flag_simd", 1, p);
     s.flag_expiry_skip = GetPrivateProfileIntW(L"perf", L"flag_expiry_skip", 1, p) != 0;
     s.profile = GetPrivateProfileIntW(L"perf", L"profile", 0, p) != 0;
@@ -137,6 +145,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.sim_prefetch_post = GetPrivateProfileIntW(L"perf", L"sim_prefetch_post", 8, p);
     s.sim_prefetch_planet = GetPrivateProfileIntW(L"perf", L"sim_prefetch_planet", 4, p);
     s.sim_prefetch_aura = GetPrivateProfileIntW(L"perf", L"sim_prefetch_aura", 16, p);
+    s.sim_prefetch_sail = GetPrivateProfileIntW(L"perf", L"sim_prefetch_sail", 1, p);
     s.sim_prefetch_ship_deep = GetPrivateProfileIntW(L"perf", L"sim_prefetch_ship_deep", 1, p);
     s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"ship_parallel_chunk", -1, p);
     if (s.ship_parallel_chunk < 0) s.ship_parallel_chunk = GetPrivateProfileIntW(L"perf", L"fleet_parallel_grain1", 1, p) != 0 ? 16 : 0;
@@ -159,18 +168,27 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.ai_parallel_lpt = GetPrivateProfileIntW(L"perf", L"ai_parallel_lpt", 0, p) != 0;
     s.ai_weight_cache = GetPrivateProfileIntW(L"perf", L"ai_weight_cache", 1, p) != 0;
     s.ai_nested_inline = GetPrivateProfileIntW(L"perf", L"ai_nested_inline", 0, p) != 0;
+    s.opinion_prefix = GetPrivateProfileIntW(L"perf", L"opinion_prefix", 1, p);
     s.trigger_eval = GetPrivateProfileIntW(L"perf", L"trigger_eval", 1, p);
     s.gateway_index = GetPrivateProfileIntW(L"perf", L"gateway_index", 1, p);
     s.gateway_profile = GetPrivateProfileIntW(L"perf", L"gateway_profile", 0, p);
+    s.star_sources = GetPrivateProfileIntW(L"perf", L"star_sources", 1, p);
+    s.military_border_sources = GetPrivateProfileIntW(L"perf", L"military_border_sources", 1, p);
+    s.failed_path_proof = GetPrivateProfileIntW(L"perf", L"failed_path_proof", 1, p);
+    s.fleet_sources = GetPrivateProfileIntW(L"perf", L"fleet_sources", 1, p);
+    s.bypass_access_once = GetPrivateProfileIntW(L"perf", L"bypass_access_once", 1, p);
+    s.decision_prefix = GetPrivateProfileIntW(L"perf", L"decision_prefix", 1, p);
     s.border_sources = GetPrivateProfileIntW(L"perf", L"border_sources", 1, p);
     s.design_static = GetPrivateProfileIntW(L"perf", L"design_static", 1, p);
     s.design_profile = GetPrivateProfileIntW(L"perf", L"design_profile", 0, p);
+    s.ship_override_span = GetPrivateProfileIntW(L"perf", L"ship_override_span", 1, p);
     s.design_batch = GetPrivateProfileIntW(L"perf", L"design_batch", 1, p);
     s.market_rule_once = GetPrivateProfileIntW(L"perf", L"market_rule_once", 1, p);
     s.species_scratch_fill = GetPrivateProfileIntW(L"perf", L"species_scratch_fill", 1, p);
     s.modifier_scan_simd = GetPrivateProfileIntW(L"perf", L"modifier_scan_simd", 1, p);
     s.utility_slot_prefix = GetPrivateProfileIntW(L"perf", L"utility_slot_prefix", 1, p);
     s.aura_fleet_chunk = GetPrivateProfileIntW(L"perf", L"aura_fleet_chunk", 1, p);
+    s.design_defaults_parallel = GetPrivateProfileIntW(L"perf", L"design_defaults_parallel", 1, p);
     s.design_available = GetPrivateProfileIntW(L"perf", L"design_available", 1, p);
     s.gateway_prune = GetPrivateProfileIntW(L"perf", L"gateway_prune", 1, p);
     s.ship_combat_only = GetPrivateProfileIntW(L"perf", L"ship_combat_only", 0, p);
@@ -183,6 +201,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.galaxy_keyframe_hz = GetPrivateProfileIntW(L"perf", L"galaxy_keyframe_hz", 10, p);
     if (s.galaxy_keyframe_hz != 20 && s.galaxy_keyframe_hz != 30 && s.galaxy_keyframe_hz != 60) s.galaxy_keyframe_hz = 10;
     s.galaxy_profile = GetPrivateProfileIntW(L"perf", L"galaxy_profile", 0, p) == 1;
+    s.galaxy_pin_batch = GetPrivateProfileIntW(L"perf", L"galaxy_pin_batch", 1, p);
     s.scene_thread = GetPrivateProfileIntW(L"perf", L"scene_thread", 1, p) == 1;
     s.scene_pause_idle = GetPrivateProfileIntW(L"perf", L"scene_pause_idle", 1, p) == 1;
     s.scene_keyframe_hz = GetPrivateProfileIntW(L"perf", L"scene_keyframe_hz", 10, p);
@@ -213,7 +232,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.turret_store_from = GetPrivateProfileIntW(L"perf", L"turret_store_from", perf::turrets::kLeastDefault, p);
     s.mesh_instances = GetPrivateProfileIntW(L"perf", L"mesh_instances", 1, p);
 #ifdef PERF_TEST_FAULTS
-    perf::fault::bits = GetPrivateProfileIntW(L"perf", L"test_faults", 0, p);
+    perf::fault::Set(GetPrivateProfileIntW(L"perf", L"test_faults", 0, p));
 #endif
     s.frame_tree_prefetch = GetPrivateProfileIntW(L"perf", L"frame_tree_prefetch", 1, p);
     s.particle_batch = GetPrivateProfileIntW(L"perf", L"particle_batch", 1, p);
@@ -234,6 +253,11 @@ perf::Settings ReadIni(const std::wstring& path) {
 }
 
 [[noreturn]] void Unload() {
+    if (perf::name_ids::wide::Retained()) {
+        // InitGame may be in progress even before the first private ID.
+        perf::Log("variable_names: InitGame hook installed; unload deferred until process exit");
+        ExitThread(0);
+    }
     perf::scene::Drain();
     perf::galaxy::Drain();
     perf::Uninstall();
@@ -243,22 +267,38 @@ perf::Settings ReadIni(const std::wstring& path) {
 }
 
 DWORD WINAPI Worker(LPVOID) {
+    perf::state::SetDisplayReader(perf::state::ReadDisplays);
     const std::wstring dir = PluginDir();
     perf::SetLogDirectory(dir.empty() ? L"" : dir + L"\\logs");
     const uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
+    int startupNames=0;
+    bool startupGuard=false;
     perf::Log("stellaris_perf.dll loaded, image base 0x%llX, plugin folder %s", (unsigned long long)base,
               dir.empty() ? "(unknown: no log file, built-in defaults)" : Utf8(dir).c_str());
     {
         // the game-start patches act while the other hooks are still being placed (seconds): their modes first
         const perf::Settings early = dir.empty() ? perf::Settings{} : ReadIni(dir + L"\\config\\stellaris_perf.ini");
+        perf::PrepareDecision(early.decision_prefix);
+        perf::gateway::PrepareFleet(early.fleet_sources,early.bypass_access_once);
+        perf::gateway::PrepareStar(early.star_sources);
+        perf::gateway::PrepareMilitary(early.military_border_sources);
+        startupNames=early.variable_names;
+        startupGuard=early.name_id_guard;
+        if(startupNames && (!startupGuard || (startupNames!=1 && startupNames!=2)))
+            perf::state::Note(perf::state::Id::VariableNames,perf::state::Level::Locked,
+                              !startupGuard ? "requires_name_id_guard" : "invalid_mode");
+        perf::name_ids::Request(early.name_id_guard);
+        perf::name_ids::wide::Request(early.name_id_guard ? early.variable_names : 0);
         perf::PrepareSensorStorm(early.sensor_storm_once);
         perf::micro::SetTargetWake(early.combat_target_wake);
         perf::autodesign::Apply(early.design_static,early.design_profile,early.design_batch,early.design_available);
+        perf::autodesign::SetDefaults(early.design_defaults_parallel);
         perf::autodesign::SetMarket(early.market_rule_once);
         perf::startup::SetModes(early.startup_log_linear, early.startup_file_cache, early.startup_lookup_hash,
                                 early.startup_script_reader);
     }
     if (!perf::Install(base)) {
+        perf::Log("perf_state load=0 locked=1[plugin(install_failed#1)] see preceding installation errors");
         perf::Log("hooks not installed; the DLL stays idle");
         WaitForSingleObject(g_unload_event, INFINITE);
         Unload();
@@ -283,17 +323,29 @@ DWORD WINAPI Worker(LPVOID) {
                 perf::Log("no settings file%s%s: the built-in defaults apply", config_file.empty() ? "" : " at ",
                           Utf8(config_file).c_str());
             }
+            // These two settings describe the live session; a hot edit cannot change either.
+            if(settings.variable_names!=startupNames || settings.name_id_guard!=startupGuard)
+                perf::Log("name_id_guard and variable_names take effect on restart");
+            settings.variable_names=startupNames;
+            settings.name_id_guard=startupGuard;
             stamp = now;
             first = false;
         }
         const bool changed = perf::SetUserSettings(settings);
         perf::galaxy::Service();
+        perf::exhaust::Service();
+        perf::state::Dependency(perf::state::Id::AiContext, perf::ai::ContextEnabled(), "ai_context_off");
+        perf::state::Service(settings, GetTickCount64());
+        perf::name_ids::Service();
+        perf::name_ids::wide::Service();
         perf::Publish();
         if (changed || ++ticks % 15 == 0) {
             perf::Log("%s", perf::StatsLine().c_str());
         }
         if (WaitForSingleObject(g_unload_event, 2000) == WAIT_OBJECT_0) break;
     }
+    perf::name_ids::Report();
+    perf::name_ids::wide::Service(true);
     perf::Log("unload requested: %s", perf::StatsLine().c_str());
     Unload();
 }

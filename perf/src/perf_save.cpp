@@ -1,4 +1,5 @@
 #include "perf_save.hpp"
+#include "perf_state.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_count.hpp"
@@ -245,7 +246,10 @@ void SelfTest() {
     for (int i = 0; i < kCount; ++i) {
         g_ok[i] = ok[i];
         if (ok[i]) ++passed;
-        else Log("save: fast format \"%s\" differs from the runtime; left to the runtime", kFormats[i]);
+        else {
+            state::Note(state::Id::Format, state::Level::Partial, "format_selftest");
+            Log("save: fast format \"%s\" differs from the runtime; left to the runtime", kFormats[i]);
+        }
     }
     Log("save: %d of %d fast formats match the runtime", passed, kCount);
 }

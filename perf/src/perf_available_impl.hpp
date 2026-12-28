@@ -103,6 +103,7 @@ static __declspec(noinline) bool fitBuild(U a,U b,uint32_t owner,int mode) {
         if (hit && actual!=expected) builds.Add(group+Changed);
         if (safe && rng) builds.Add(group+RandomChanged);
         if ((hit && expected!=actual) || (safe && rng)) {
+            ::perf::state::Note(::perf::state::Id::Available, ::perf::state::Level::Locked, "verification");
             if(!buildFailed.exchange(true))
                 Log("design_available: verification failed (%p country=%p owner=%u expected=%d actual=%d rng=%d); disabled",
                     (void*)a,(void*)b,owner,int(expected),int(actual),int(rng));

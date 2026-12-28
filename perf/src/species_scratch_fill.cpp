@@ -1,5 +1,6 @@
 // Scope-dependent species iterator: leave the actual reserve CALL, all
 // observers, callbacks and result in place. Only coalesce private stores.
+#include "perf_state.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
@@ -189,6 +190,7 @@ void Install(uintptr_t base) {
         !intact(sdk::fn::SpeciesScratch_Return, sdk::rt::SpeciesScratch_Return_bytes, sdk::rt::SpeciesScratch_Return_fingerprint) ||
         !intact(sdk::fn::SpeciesScratch_Reserve, sdk::rt::SpeciesScratch_Reserve_bytes, sdk::rt::SpeciesScratch_Reserve_fingerprint) ||
         !intact(sdk::fn::SpeciesScratch_Enumerate, sdk::rt::SpeciesScratch_Enumerate_bytes, sdk::rt::SpeciesScratch_Enumerate_fingerprint)) {
+        ::perf::state::Note(::perf::state::Id::Species, ::perf::state::Level::Locked, "signature");
         Log("species_scratch_fill unavailable: TLS scratch fingerprint changed");
         return;
     }
@@ -202,6 +204,7 @@ void Install(uintptr_t base) {
     for (unsigned i=0; i<4; ++i) {
         points[i] = (void*)(image + sites[i].site);
         if (MH_CreateHook(points[i], sites[i].detour, sites[i].resume) != MH_OK) {
+            ::perf::state::Note(::perf::state::Id::Species, ::perf::state::Level::Locked, "hook");
             Log("species_scratch_fill: cannot create site %u; off", i);
             return;
         }
@@ -226,6 +229,7 @@ void Apply(int mode) {
         for (auto* p : points) MH_QueueDisableHook(p);
         MH_ApplyQueued();
         installed.store(false);
+        ::perf::state::Note(::perf::state::Id::Species, ::perf::state::Level::Locked, "transition");
         Log("species_scratch_fill: transition failed; off");
         return;
     }

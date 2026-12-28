@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_turrets.hpp"
 #include "perf_fault.hpp"
 #include "perf_instances.hpp"
@@ -566,6 +567,7 @@ void ForgetTargets() {
     for (auto& s : g_sections) for (int i = 0; i < s->n; ++i) s->t[i].target = s->t[i].spot = -1, s->t[i].targetType = -1;
 }
 void Broken(const char* what) {
+    state::Note(state::Id::Turret, state::Level::Locked, "walk_fault");
     Log("turret_store: %s; the engine takes the turrets over, off until the game starts again", what);
     g_broken = true;
     for (auto& s : g_sections) GiveBack(*s, kFault);
@@ -729,6 +731,7 @@ DWORD WINAPI ArmThread(void* p) {
     for (const Walk* w = kWalks; w->rva; ++w) ok = (in ? MH_QueueEnableHook((void*)(g_base + w->rva)) : MH_QueueDisableHook((void*)(g_base + w->rva))) == MH_OK && ok;
     ok = MH_ApplyQueued() == MH_OK && ok;
     if (!ok) {
+        state::Note(state::Id::Turret, state::Level::Locked, "walk_switch");
         Log("turret_store: the hooks could not be %s; off until the game starts again", in ? "enabled" : "disabled");
         g_broken = true;
     }
@@ -1052,27 +1055,38 @@ void Install(uintptr_t base) {
     }
     g_ahead_ready = g_ready && Same(kAheadCode) && MH_CreateHook((void*)(base + sdk::glob::Scene_PlaceFind), (void*)&PlaceFindDetour, (void**)&g_place_find) == MH_OK &&
                     MH_CreateHook((void*)(base + sdk::glob::Scene_ShipUpdate), (void*)&ShipUpdateDetour, (void**)&g_ship_update) == MH_OK;
+    state::Check(state::Id::Turret, g_ready);
+    if (g_ready) state::Check(state::Id::TurretAhead, g_ahead_ready, "ahead_hook_or_layout", state::Level::Partial);
     Log("turret_store: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
 void Ahead_(bool on) {   // the two hooks of perf_turret_ahead.hpp
     if (on == g_ahead_on) return;
     for (const Address at : {sdk::glob::Scene_PlaceFind, sdk::glob::Scene_ShipUpdate}) on ? MH_QueueEnableHook((void*)(g_base + at)) : MH_QueueDisableHook((void*)(g_base + at));
-    if (MH_ApplyQueued() == MH_OK) g_ahead_on = on;
-    else Log("turret_store: reading ahead could not be switched");
+    if (MH_ApplyQueued() == MH_OK) {
+        g_ahead_on = on;
+        if (on) state::Clear(state::Id::TurretAheadSwitch);
+    } else {
+        if (on) state::Note(state::Id::TurretAheadSwitch, state::Level::Partial, "ahead_switch_unconfirmed");
+        Log("turret_store: reading ahead could not be switched");
+    }
 }
 
+bool UsesPass() { return g_on; }
 void Apply(int mode, int least, bool ahead) {
     if (!g_ready || mode < 0 || mode > 2 || fault::On(fault::kLayout)) mode = 0;
     g_least = std::clamp(least, 4, 1000);
     if (mode && !instances::WatchPass()) {
+        state::Note(state::Id::TurretEnable, state::Level::Locked, "mesh_pass");
         Log("turret_store: left off, the mesh pass could not be hooked");
         mode = 0;
     }
     if (mode && !g_on) {
         g_on = MH_EnableHook((void*)(g_base + sdk::fn::Turret_Aim)) == MH_OK;
+        state::Check(state::Id::TurretEnable, g_on, "aim_switch");
         if (!g_on) Log("turret_store: the hook could not be enabled"), mode = 0;
     }
+    if (mode && g_on) state::Clear(state::Id::TurretEnable);
     Ahead_(ahead && g_ahead_ready && g_on && mode == 1);
     if (!mode && g_on) {
         // AimDetour performs GiveBack() on the game thread when g_want becomes

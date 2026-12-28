@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <cstdio>
 #include <vector>
 
 namespace perf::galaxy {
@@ -69,6 +70,22 @@ struct Shared {
     std::atomic<int> rate{}, count{}, busy{}, shown{}, miss{}, failures{};
     std::atomic<uint64_t> epoch{1};
     std::atomic<double> period{};
+    // First reporter owns the diagnostic text; either side can veto
+    // recovery. The owner consumes it only after the worker has exited.
+    std::atomic_flag reported = ATOMIC_FLAG_INIT;
+    std::atomic<bool> permanent{};
+    std::atomic<bool> invisible{}, occluded{};
+    void pause(bool covered) noexcept {
+        if (covered) occluded = true;
+        invisible = true;
+        recreate = true;
+    }
+    char reason[192]{};
+    void fail(const char* what, bool retry) noexcept {
+        if (!retry) permanent = true;
+        if (!reported.test_and_set()) std::snprintf(reason, sizeof reason, "%s", what);
+        fatal = true;
+    }
     std::thread worker;
     void dispatch();
 };

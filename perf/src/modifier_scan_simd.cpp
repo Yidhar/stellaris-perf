@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_tweaks.hpp"
 #include "stellaris_sdk.hpp"
 #include "MinHook.h"
@@ -103,14 +104,14 @@ extern "C" void ModifierScanObserve1(const int* p, int n, int id, uintptr_t t) {
 
 void Install(uintptr_t image) {
     base = image;
-    if (!Same() || !Test()) { Log("modifier_scan_simd: fingerprint or two-loop self-test failed; off"); return; }
+    if (!Same() || !Test()) { ::perf::state::Note(::perf::state::Id::Modifier, ::perf::state::Level::Locked, "signature_or_selftest"); Log("modifier_scan_simd: fingerprint or two-loop self-test failed; off"); return; }
     ModifierScanHit0 = At(sdk::glob::ModifierIdLookup_PrimaryHit);
     ModifierScanHit1 = At(sdk::glob::ModifierIdLookup_RemappedHit);
     ModifierScanMiss0 = At(sdk::glob::ModifierIdLookup_PrimaryMiss);
     ModifierScanMiss1 = At(sdk::glob::ModifierIdLookup_RemappedMiss);
     for (auto& h : hooks) {
         const auto status = MH_CreateHook(At(h.rva), h.entry, h.displaced);
-        if (status != MH_OK) { Log("modifier_scan_simd: hook creation failed (%d); all disabled", int(status)); return; }
+        if (status != MH_OK) { ::perf::state::Note(::perf::state::Id::Modifier, ::perf::state::Level::Locked, "hook"); Log("modifier_scan_simd: hook creation failed (%d); all disabled", int(status)); return; }
     }
     ready = true;
     Log("modifier_scan_simd: fingerprint, 41200 shadow comparisons and four trampolines ready");
@@ -133,6 +134,7 @@ void Apply(int mode) {
         for (auto& h : hooks) MH_QueueDisableHook(At(h.rva));
         MH_ApplyQueued();
         ready = false;
+        ::perf::state::Note(::perf::state::Id::Modifier, ::perf::state::Level::Locked, "transition");
         Log("modifier_scan_simd: hook transition failed; disabled");
         return;
     }

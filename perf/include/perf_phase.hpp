@@ -4,6 +4,7 @@
 #include <string>
 
 namespace perf::phase {
+inline thread_local int override_stage = -1;
 
 // Phase timing per game day, bucketed by the kind of day (phase_profile=1).
 //

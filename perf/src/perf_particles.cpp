@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_particles.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_hooks.hpp"
@@ -539,6 +540,9 @@ void Install(uintptr_t base) {
     g_batch_ready = batch && Prepare(g_list_hook) && Prepare(g_gate_hook) && Prepare(g_draw_hook) && Prepare(g_append_hook);
     g_scale_ready = scale && Prepare(g_first_hook[0]) && Prepare(g_first_hook[1]) && Prepare(g_second_hook[0]) && Prepare(g_second_hook[1]);
     g_hint_ready = draw && Prepare(g_hint_hook);
+    state::Check(state::Id::Particle, g_batch_ready);
+    state::Check(state::Id::Scale, g_scale_ready);
+    state::Check(state::Id::Hint, g_hint_ready);
     const auto state = [](bool ok) { return ok ? "engine code verified" : "unavailable (engine code differs or a hook failed)"; };
     Log("particle_batch: %s; particle_scale_once: %s; particle_prefetch: %s", state(g_batch_ready), state(g_scale_ready), state(g_hint_ready));
 }
@@ -561,6 +565,12 @@ void Apply(int batch, int scale_once, int prefetch) {
     for (int i = 0; i < 2; ++i) ok = Queue(g_first_hook[i], scale_once != 0) && Queue(g_second_hook[i], scale_once == 2) && ok;
     // off means the engine's own instructions, not a branch in front of them
     const MH_STATUS s = MH_ApplyQueued();
+    if (g_batch_ready && (batch || before)) {
+        if (ok && s == MH_OK) ::perf::state::Clear(::perf::state::Id::Particle);
+        else ::perf::state::Note(::perf::state::Id::Particle, ::perf::state::Level::Locked, "hook_switch");
+    }
+    if ((!ok || s != MH_OK) && scale_once) ::perf::state::Note(::perf::state::Id::Scale, ::perf::state::Level::Partial, "switch_unconfirmed");
+    if ((!ok || s != MH_OK) && prefetch) ::perf::state::Note(::perf::state::Id::Hint, ::perf::state::Level::Partial, "switch_unconfirmed");
     if (!ok || s != MH_OK) Log("particle options: a hook could not be switched (%d)", (int)s);
     g_batch.store(ok && s == MH_OK ? batch : 0, std::memory_order_release);
     g_scale = scale_once;

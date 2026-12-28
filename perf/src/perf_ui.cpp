@@ -1,3 +1,4 @@
+#include "perf_state.hpp"
 #include "perf_ui.hpp"
 #include "perf_hooks.hpp"
 #include "perf_tweaks.hpp"
@@ -90,7 +91,10 @@ void SetProbe(bool on) {
     g_probe.store(on, std::memory_order_release);
     g_win_start = 0;
     if (!g_target || g_hooked == on) return;
-    if ((on ? MH_EnableHook(g_target) : MH_DisableHook(g_target)) == MH_OK) g_hooked = on;
+    if ((on ? MH_EnableHook(g_target) : MH_DisableHook(g_target)) == MH_OK) {
+        g_hooked = on;
+        state::Clear(state::Id::ProbeSwitch);
+    } else state::Note(state::Id::ProbeSwitch,state::Level::Locked,"probe_transition");
 }
 void SetCapAll(bool on) { g_cap_all.store(on); }
 

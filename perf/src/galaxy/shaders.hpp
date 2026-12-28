@@ -1,33 +1,45 @@
 #pragma once
 #include "shared.hpp"
 #include <d3dcompiler.h>
+#include <new>
 
 namespace perf::galaxy {
-// Retain only CPU bytes, never a device or a compiler COM object. Each
-// cache has a single writer: the INI worker for compute, the (sole) display
-// worker for composition. A new consumer cannot start until its predecessor
-// has exited. Failed compilations also have a stable result.
+// The configuration worker prepares all CPU bytes before enabling capture.
+// The display worker only sees successful, immutable results. Rebuilding a
+// device does not require a new compilation.
 struct ShaderBytes {
     std::vector<uint8_t> bytes;
     HRESULT result = E_PENDING;
 
-    bool prepare(const char* src, size_t n, const char* entry, const char* profile, UINT flags) noexcept {
-        if (result != E_PENDING)
+    template<class Compile> bool build(Compile compile) noexcept {
+        if (result != E_PENDING && result != E_OUTOFMEMORY)
             return SUCCEEDED(result);
-        ComPtr<ID3DBlob> binary;
-        result = D3DCompile(src, n, "stellaris-perf/galaxy", nullptr, nullptr, entry, profile, flags, 0,
-                            &binary, nullptr);
-        if (FAILED(result))
-            return false;
         try {
-            const auto* first = static_cast<const uint8_t*>(binary->GetBufferPointer());
-            bytes.assign(first, first + binary->GetBufferSize());
-        } catch (...) {
+            std::vector<uint8_t> output;
+            result = compile(output);
+            if (SUCCEEDED(result)) {
+                if (output.empty()) result = E_FAIL;
+                else bytes.swap(output);
+            }
+        } catch (const std::bad_alloc&) {
             result = E_OUTOFMEMORY;
-            return false;
+        } catch (...) {
+            result = E_FAIL;
         }
-        return true;
+        return SUCCEEDED(result);
+    }
+    bool prepare(const char* src, size_t n, const char* entry, const char* profile, UINT flags) noexcept {
+        return build([&](std::vector<uint8_t>& output) -> HRESULT {
+            ComPtr<ID3DBlob> binary;
+            HRESULT hr = D3DCompile(src, n, "stellaris-perf/galaxy", nullptr, nullptr, entry, profile, flags, 0,
+                                    &binary, nullptr);
+            if (FAILED(hr)) return hr;
+            if (!binary || !binary->GetBufferSize()) return E_FAIL;
+            const auto* first = static_cast<const uint8_t*>(binary->GetBufferPointer());
+            output.assign(first, first + binary->GetBufferSize());
+            return S_OK;
+        });
     }
 };
-bool PrepareCompute() noexcept;
+HRESULT PrepareCompute() noexcept;
 } // namespace perf::galaxy

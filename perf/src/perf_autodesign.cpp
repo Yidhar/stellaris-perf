@@ -1,4 +1,10 @@
+#include "perf_state.hpp"
 #include "perf_autodesign.hpp"
+#include "perf_default_fitting.hpp"
+#include "perf_defaults_pool.hpp"
+#include "perf_defaults_role.hpp"
+#include "perf_defaults_fields.hpp"
+#include "perf_defaults_token.hpp"
 #include "perf_phase.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_hooks.hpp"
@@ -462,11 +468,21 @@ __forceinline U invoke(U a,U b,U c,U d,U caller,Call native) {
     return answer;
 }
 #include "perf_available_impl.hpp"
+#include "perf_defaults.hpp"
 // Standard Win64 integer arguments, including stack arguments of the slot pass.
 template<Part P>
 U detour(U a,U b,U c,U d,U e,U f,U g,U h,U i,U j) {
     using Fn=U(*)(U,U,U,U,U,U,U,U,U,U);
-    return invoke<P>(a,b,c,d,(U)_ReturnAddress(),[&]{return reinterpret_cast<Fn>(trampoline[P])(a,b,c,d,e,f,g,h,i,j);});
+    const U ret=U(_ReturnAddress());
+    auto fn=[&]{return invoke<P>(a,b,c,d,ret,[&]{return reinterpret_cast<Fn>(trampoline[P])(a,b,c,d,e,f,g,h,i,j);});};
+    using namespace defaults;
+    if constexpr (P==Defaults) return group(a,ret,fn);
+    if constexpr (P==Add) if (caller(ret,sdk::site::AutoDefault_Add)) return request(a,b,d,f,fn);
+    if constexpr (P==Create) if (demand && caller(ret,sdk::site::AutoDefault_Create)) return create(a,b,d,e,f,g,fn);
+    if constexpr (P==Commit) if (caller(ret,sdk::site::AutoDefault_Commit)) preCommit();
+    const U answer=fn();
+    if constexpr (P==Weight) if (record) score(a,b,answer);
+    return answer;
 }
 // Match the ten integer arguments of the slot pass (scope in R8, stage
 // in R9, country first on stack). The window-free path never touches memo.
@@ -527,17 +543,34 @@ U candidatesDetour(U a,U b,U c,U d,U e,U f,U g,U h,U i,U j) {
 // No hidden result or stack arguments. Preserve R8D even on builds that ignore it.
 void populateDetour(U owner, U design, int seed) {
     using Fn=void(*)(U,U,int);
-    invoke<Populate>(owner,design,U(seed),0,U(_ReturnAddress()),[&]{
+    const U ret=U(_ReturnAddress());
+    invoke<Populate>(owner,design,U(seed),0,ret,[&]{
         reinterpret_cast<Fn>(trampoline[Populate])(owner,design,seed);
         return U{};
     });
+    if (defaults::demand && defaults::caller(ret,sdk::site::AutoDefault_Populate))
+        defaults::postPopulate(design);
 }
 } // namespace
 
 void Install(uintptr_t base) {
+    struct Audit {
+        bool candidates{};
+        ~Audit() {
+            state::Check(state::Id::Design, installed);
+            state::Check(state::Id::Batch, weightReturn && trampoline[Candidates], "component_hook", state::Level::Partial);
+            state::Check(state::Id::Available, buildReady, "build_hook");
+            if (buildReady) state::Check(state::Id::Available,candidates,"candidate_hook");
+            state::Check(state::Id::DesignTimers,timers,"enable_before_launch");
+            state::Check(state::Id::Defaults, defaults::ready, "profile_or_task_layout");
+            if (defaults::ready) state::Check(state::Id::Defaults,weightReturn!=0,"candidate_weight");
+            state::Check(state::Id::Market, market_rule::ready, "not_prepared_or_hook");
+        }
+    } audit;
     image=base;
     timers=detail.load()!=0;
     void* targets[]={(void*)detour<Create>,(void*)detour<Defaults>,(void*)detour<Add>,(void*)detour<Commit>,(void*)detour<Sections>,(void*)populateDetour,(void*)detour<MainSlots>,(void*)detour<AltSlots>,(void*)candidatesDetour,(void*)detour<Weight>,(void*)detour<Filter>,(timers ? (void*)profiledAvailable : (void*)availableDetour),(void*)detour<Potential>,(void*)detour<Possible>,(void*)detour<And>,(void*)detour<Tech>,(void*)detour<Name>,(void*)detour<Valid>,(void*)detour<Random>};
+    if (!timers) targets[Random]=(void*)defaults::draw;
     for (unsigned n=0;n<Total;++n) {
         const auto& g=guards[n];
         const auto* p=(const uint8_t*)(base+g.addr);
@@ -558,7 +591,10 @@ void Install(uintptr_t base) {
         if (n==Available) {
             auto p=(void*)(base+guards[n].addr);
             simpleCountryTech=checkPredicateTables();
-            if (!simpleCountryTech) Log("design_available: not caching country predicates (layout)");
+            if (!simpleCountryTech) {
+                state::Note(state::Id::Available, state::Level::Partial, "country_predicate_layout");
+                Log("design_available: not caching country predicates (layout)");
+            }
             const bool want=timers || buildMode.load()!=0;
             if (MH_CreateHook(p,targets[n],(void**)&trampoline[n])!=MH_OK ||
                 (want && EnableHook(p)!=MH_OK)) {
@@ -581,13 +617,31 @@ void Install(uintptr_t base) {
             }
             Log("design_static hook failed: %s",labels[n]);setting=0;return;
         }
+        if (n==Candidates) audit.candidates=true;
     }
     if (weightReturn && validUpgrade()) {
         void* p=(void*)(image+kUpgrade);
         if (MH_CreateHook(p,(void*)inspectUpgrade,(void**)&origUpgrade)==MH_OK && EnableHook(p)==MH_OK) {
             Log("design_batch: research upgrade window installed");
-        } else Log("design_batch: research upgrade hook unavailable");
-    } else Log("design_batch: research upgrade fingerprint unavailable");
+        } else {
+            ::perf::state::Note(::perf::state::Id::Batch, ::perf::state::Level::Partial, "upgrade_hook");
+            Log("design_batch: research upgrade hook unavailable");
+        }
+    } else {
+        ::perf::state::Note(::perf::state::Id::Batch, ::perf::state::Level::Partial, "upgrade_signature");
+        Log("design_batch: research upgrade fingerprint unavailable");
+    }
+    // Create optional trampolines without turning them on. A failure must
+    // not affect the existing fitting, research or market optimizations.
+    if (!timers && default_role::validate(image,false) && default_tasks::ready(image)) {
+        defaults::ready=true;
+        for (auto p:defaults::additional) {
+            if (MH_CreateHook((void*)(base+guards[p].addr),targets[p],(void**)&trampoline[p])!=MH_OK) {
+                defaults::ready=false; break;
+            }
+        }
+    }
+    if (!defaults::ready) Log("design_defaults_parallel unavailable: profile, layout or task entry");
     installed=true;
     Log("design_static validated (timers=%d)",int(timers));
     // Do not register a second Candidates hook. Keep the normal fitting optimization if the rule check fails.
@@ -606,8 +660,18 @@ void SyncAvailableAtTick() {
         MH_ApplyQueued()==MH_OK) buildActive=want;
     else {
         buildMode=0;buildFailed=true;buildReady=false;
+        ::perf::state::Note(::perf::state::Id::Available, ::perf::state::Level::Locked, "transition");
         Log("design_available: activation failed; original path retained");
     }
+}
+void SyncDefaultsAtTick() {
+    defaults::sync();
+    if (default_fitting::failed.load(std::memory_order_relaxed) && !state::Read(state::Id::Defaults).reason)
+        state::Note(state::Id::Defaults, state::Level::Locked, "failed_see_batch_log");
+}
+void SetDefaults(int mode) {
+    const auto n=mode>=1 && mode<=3?unsigned(mode):0u;
+    if (default_fitting::requested.exchange(n)!=n) Log("design_defaults_parallel=%u",n);
 }
 void Apply(int optimize,int profile,int /*batch*/,int available) {
     const auto requested=(!image || installed) && !buildFailed && available>=0 && available<=2 ? available:0;
@@ -657,6 +721,7 @@ std::string Stats(double ms_per_cycle) {
             result+=text;
         }
     }
+    result+=defaults::stats();
     result+=market_rule::Stats();
     return result;
 }

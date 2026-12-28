@@ -619,6 +619,55 @@ Not tried: a real switch to exclusive fullscreen, displays other than 60 Hz, rec
 
 Data: [`scene-thread-0.11.0`](data/scene-thread-0.11.0).
 
+## 0.12.0 against 0.11.0 (Stellaris 4.6.2)
+
+Four sessions per save in the order old, new, new, old: the same save, galaxy map, speed 5, default settings, 59 days
+timed from the first change of date. Ryzen 9 7950X, 1920x1080 at 60 Hz. The frames are those of the game's main loop.
+
+| Save | ms per game day, 0.11.0 / 0.12.0 | saved | main-loop frames/s |
+|---|---:|---:|---:|
+| `b46_2350`, no mods | 238 / 233 | 2 % | 45.5 / 45.8 |
+| `heavy46_2280`, 14 mods | 602 / 504 | 16 % | 17.2 / 19.9 |
+
+One of the two old heavy sessions had a single frame of 5.8 s that no other session had. It is left out above; with it the
+old version takes 652 ms a day. Two sessions a side are too few for an interval: the two pairs of the heavy save differ by
+106 and 92 ms a day, those of the other save by 4 and 6. Big battles were not measured for this version.
+
+What the options save by themselves, each measured by its own direct timing or by switching it within one session, with 95 %
+intervals where there are any. They were measured at different times and do not add up to the table above.
+
+| Option | `b46_2350`, ms a day | `heavy46_2280`, ms a day |
+|---|---:|---:|
+| `design_defaults_parallel` | 0.3, interval includes 0 | 93.0 [45.4, 140.5] |
+| `fleet_sources` | | 18.0 [3.2, 32.9] |
+| `failed_path_proof` | 2.20 [2.09, 2.31] | 3.94 [-0.07, 7.96] |
+| `galaxy_pin_batch` | 0.97 ± 0.28 | 1.83 ± 0.28 |
+| `ship_override_span` | 0.70 [0.65, 0.74] | 0.35 [0.32, 0.38] |
+| `sim_prefetch_sail` | 0.31 [0.17, 0.46] | 0.17 [0.03, 0.31] |
+| `opinion_prefix` | | 0.33 [0.09, 0.57] |
+| `decision_prefix` | | 6.9 [4.6, 9.2] of worker threads' time |
+
+`bypass_access_once`: a fleet's path search in the heavy save takes 108 instead of 224 µs where the country's access table
+is short. `star_sources` and `military_border_sources` save 127 and 88 µs per search there; replaying the recorded
+searches, the last country finishes about 14 ms a day earlier. Founding a country in the heavy save: a frame of 4.9 instead
+of 7.4 s (`design_defaults_parallel`); the first month after loading spends 2.9 instead of 3.5 s on default designs.
+
+`variable_names`: with these 14 mods the engine's table of 65,535 names is full while the scripts still load, and every name
+after that gets the same invalid number, so different variables overwrite one another. With variables in a table of their own the
+engine's holds 58,600 names after loading and 59,050 after 360 days, the other one 40,391 variables. Flags and event
+targets still share the 16-bit table. A save written with the full table has already lost the variables without a number, and
+what a mod sets only once stays missing in it: `heavy46_2280` logs 344 lines about four `giga_ai_savings_*_fraction`
+variables that 0.11.0 did not log, because it read another variable's value instead.
+
+`opinion_prefix`, `star_sources`, `military_border_sources`, `failed_path_proof` and `variable_names` ran together in check
+mode for 30 days of the heavy save: 370,642, 5,493, 4,413, 1,370 and 463,368 comparisons, no difference. Saves of one paused moment
+of `b46_2350` with 0.11.0, 0.12.0 and 0.12.0 with everything off were identical byte for byte.
+
+The first game day after each start of the game halts about 0.4 s longer than with 0.11.0, once: several options install their
+hooks then, one after the other.
+
+Data: [`simulation-0.12.0`](data/simulation-0.12.0).
+
 ## Tried, no measurable effect (not shipped)
 
 | Idea | Save | Wall time | Process CPU |

@@ -1,0 +1,38 @@
+[
+{
+"version": "0.11.0",
+"days": 59,
+"ms_per_day": 237.3,
+"ms_per_day_without_frames_over_1500": 237.3,
+"frames_per_s": 45.6,
+"longest_ms": 159.6,
+"names": null
+},
+{
+"version": "0.12.0",
+"days": 59,
+"ms_per_day": 233.2,
+"ms_per_day_without_frames_over_1500": 233.2,
+"frames_per_s": 46.0,
+"longest_ms": 145.0,
+"names": null
+},
+{
+"version": "0.12.0",
+"days": 59,
+"ms_per_day": 232.5,
+"ms_per_day_without_frames_over_1500": 232.5,
+"frames_per_s": 45.6,
+"longest_ms": 139.2,
+"names": null
+},
+{
+"version": "0.11.0",
+"days": 59,
+"ms_per_day": 238.3,
+"ms_per_day_without_frames_over_1500": 238.3,
+"frames_per_s": 45.3,
+"longest_ms": 182.8,
+"names": null
+}
+]

@@ -34,7 +34,12 @@ add_compile_definitions(PERF_CRAFT_DISPLAY=${PERF_CRAFT_DISPLAY})
 # stellaris_perf.dll: the optimizations
 add_library(stellaris_perf SHARED
     perf/src/perf_main.cpp
+    perf/src/perf_state.cpp
     perf/src/perf_tweaks.cpp
+    perf/src/perf_name_ids.cpp
+    perf/src/perf_name_wide.cpp
+    perf/src/perf_name_reverse.asm
+    perf/src/perf_name_gates.asm
     perf/src/perf_alloc.cpp
     perf/src/perf_combat.cpp
     perf/src/perf_sim_prefetch.cpp
@@ -44,6 +49,7 @@ add_library(stellaris_perf SHARED
     perf/src/prefetch_post.asm
     perf/src/prefetch_planet.asm
     perf/src/prefetch_aura.asm
+    perf/src/prefetch_sail.asm
     perf/src/perf_micro.cpp
     perf/src/perf_colony.cpp
     perf/src/perf_jobs.cpp
@@ -57,6 +63,8 @@ add_library(stellaris_perf SHARED
     perf/src/perf_render.cpp
     perf/src/perf_scene.cpp
     perf/src/perf_galaxy.cpp
+    perf/src/perf_galaxy_pins.cpp
+    perf/src/galaxy_pins.asm
     perf/src/perf_galaxy_capture.cpp
     perf/src/perf_galaxy_gpu.cpp
     perf/src/perf_galaxy_display.cpp
@@ -80,6 +88,7 @@ add_library(stellaris_perf SHARED
     perf/src/utility_slot_prefix_sites.asm
     perf/src/aura_fleet_chunk.cpp
     perf/src/perf_gateway_sites.asm
+    perf/src/fleet_end.asm
     perf/src/perf_walk_hints.asm
     perf/src/perf_particles.cpp
     perf/src/perf_particle_sites.asm
@@ -109,6 +118,9 @@ macro(pf_equ target_name field)
     string(REGEX REPLACE ".* = 0x" "" _pf_hex "${_pf_hits}")
     string(APPEND _pf_output "PF_${target_name} EQU 0${_pf_hex}h\n")
 endmacro()
+pf_equ(NameStringSize CString_size)
+pf_equ(NameId_inserted NameId_inserted)
+pf_equ(NameId_target NameId_target)
 pf_equ(CFleet_id CFleet_id)
 pf_equ(CFleet_selectable CFleet_selectable)
 pf_equ(CGameState_ShipArray CGameState_ShipArray)
@@ -135,6 +147,10 @@ pf_equ(SimPF_Planet_data SimPF_Planet_data)
 pf_equ(SimPF_Planet_firstQueueCount SimPF_Planet_firstQueueCount)
 pf_equ(SimPF_Planet_secondQueueCount SimPF_Planet_secondQueueCount)
 pf_equ(SimPF_Post_FleetRefs SimPF_Post_FleetRefs)
+pf_equ(SimPF_Sail_iface SimPF_Sail_iface)
+pf_equ(SimPF_Sail_pos SimPF_Sail_pos)
+pf_equ(SimPF_Sail_state SimPF_Sail_state)
+pf_equ(SimPF_Sail_timer SimPF_Sail_timer)
 pf_equ(SimPF_Ship_craftCount SimPF_Ship_craftCount)
 pf_equ(SimPF_Ship_idCount SimPF_Ship_idCount)
 pf_equ(SimPF_Ship_ids SimPF_Ship_ids)
@@ -226,7 +242,21 @@ add_executable(available_test tests/available_test.cpp)
 target_include_directories(available_test PRIVATE perf/include sdk)
 target_link_libraries(available_test PRIVATE minhook)
 
-foreach(target stellaris_perf stellaris_bench tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
+add_executable(name_id_test tests/name_id_test.cpp perf/src/perf_name_gates.asm perf/src/perf_name_reverse.asm perf/src/perf_name_wide.cpp)
+target_include_directories(name_id_test PRIVATE perf/include perf/src sdk "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(name_id_test PRIVATE minhook)
+
+add_executable(state_test tests/state_test.cpp perf/src/perf_state.cpp)
+add_executable(galaxy_retry_test tests/galaxy_retry_test.cpp)
+add_executable(mesh_retry_test tests/mesh_retry_test.cpp)
+add_executable(exhaust_retry_test tests/exhaust_retry_test.cpp)
+foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test)
+    target_include_directories(${target} PRIVATE perf/include perf/src)
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endforeach()
+target_link_libraries(galaxy_retry_test PRIVATE d3dcompiler)
+
+foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test stellaris_perf stellaris_bench name_id_test tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

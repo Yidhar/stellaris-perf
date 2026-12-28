@@ -1,4 +1,5 @@
 #include "perf_exhaust.hpp"
+#include "perf_exhaust_retry.hpp"
 #include "perf_scene.hpp"
 #include "perf_fleet.hpp"
 #include "perf_fault.hpp"
@@ -35,7 +36,6 @@ T& At(Address p, ptrdiff_t o = 0) { return *(T*)(p + o); }
 
 constexpr ptrdiff_t kInfoSize = sdk::rt::FlameInfo_size, kLayerSize = sdk::rt::FlightLayer_size, kStateSize = sdk::rt::FlightInstance_stateSize, kAgeSize = sdk::rt::FlameAge_size,
                     kParticleSize = sdk::rt::ParticleState_stride;
-constexpr int kMaxLayers = 8;
 // what a sample of the film takes over as one block: place, size and turn of a particle
 static_assert(sdk::rt::FlameParticle_size == 12 && sdk::rt::FlameParticle_turn == 16 && sdk::rt::FlameParticle_colour >= 28);
 static_assert(sdk::rt::FlameEntity_list + sdk::rt::CPdxArray_data == sdk::rt::FlightEntity_particles && sdk::rt::FlameEntity_list + sdk::rt::CPdxArray_count == sdk::rt::FlightEntity_particleCount);
@@ -55,6 +55,7 @@ struct Film {            // one effect: what its particles do
     std::set<Address> named;     // kinds the log has told
     std::string why;             // not empty: stays the engine's
     bool again = false;          // ... until the option is switched on anew
+    recovery::Probe sample;      // only incomplete *initial* samples are retried
 };
 struct Flame {           // one kind of flame at one node of one hull
     Address kind, mesh;
@@ -79,7 +80,8 @@ struct View {
 };
 
 std::atomic<int> g_mode{0};
-bool g_ready = false, g_on = false;
+bool g_ready = false;
+std::atomic<bool> g_on{false}; // game-thread acknowledgement, observed by the settings worker
 bool g_anew = false;             // the engine's shaders were made again
 bool g_again = false;            // everything goes back for a frame, then the rest is taken again
 ULONGLONG g_rest = 0;            // the graphics card gave nothing: tried again then
@@ -88,7 +90,8 @@ std::unordered_map<Address, Flames> g_crafts;
 std::map<Address, std::unique_ptr<Film>> g_films;   // by effect
 std::vector<Flame> g_flames;
 std::vector<Set> g_sets(1);
-std::unordered_map<Address, int> g_events;        // event -> flame, -1 = the engine's
+std::unordered_map<Address, recovery::Event> g_events;
+recovery::Group g_film_errors{state::Id::ExhaustFilm}, g_event_errors{state::Id::ExhaustEvent};
 std::unordered_map<uint64_t, int> g_next;         // set and flame -> set
 std::unordered_map<Address, Address> g_proxies;   // by kind
 std::vector<Address> g_dead;                      // proxies the draw lists may still hold
@@ -123,11 +126,12 @@ constexpr ULONGLONG kRest = 10000;
 void Fail(const char* what) {
     Add(g_total.faults, 1);
     if (!g_rest) Log("craft_exhaust: %s; the engine's flames come back, tried again every ten seconds", what);
+    state::Note(state::Id::ExhaustRest, state::Level::Waiting, what);
     g_rest = GetTickCount64() + kRest;
 }
 void Refuse(Film& f, Address kind, const std::string& why, bool again) {
+    if (f.why.empty()) ++g_total.refused;
     f.why = why, f.again = again;
-    ++g_total.refused;
     Log("craft_exhaust: %s stays the engine's: %s", NameOf(kind).c_str(), why.c_str());
 }
 
@@ -179,7 +183,7 @@ void ColourOf(Address particle, float* rgba) {
     for (int c = 0; c < 4; ++c) rgba[c] = At<uint8_t>(particle, sdk::rt::FlameParticle_colour + (place[want[c]] & 3)) / 255.f;
 }
 
-const char* FilmLayer(Address instance, int j, Film& film) {   // null, or why not
+recovery::Error FilmLayer(Address instance, int j, Film& film) {
     const Address d = LayerOf(instance, j), s = StateOf(instance, j);
     if (!At<uint8_t>(d, sdk::rt::FlightLayer_pulls)) return "not in local space";
     if (At<int>(d, sdk::rt::FlameLayer_slaves)) return "slave particles";
@@ -200,7 +204,7 @@ const char* FilmLayer(Address instance, int j, Film& film) {   // null, or why n
         least = std::min(least, v), greatest = std::max(greatest, v), sum[i & 1] += v / 64;
     }
     p.rate = (sum[0] + sum[1]) / 2, p.jitter = greatest > least;
-    if (!(p.rate > 0)) return "no particles";
+    if (auto why = recovery::Rate(p.rate)) return why;
     if (greatest == least && sum[0] != sum[1]) return "a rate that changes";
     // rounds of as many particles as it may have at once, each followed to its end
     const size_t base = film.texels.size();
@@ -216,7 +220,7 @@ const char* FilmLayer(Address instance, int j, Film& film) {   // null, or why n
         time = 0, At<float>(s, sdk::rt::FlameState_owed) = (float)most, At<int>(s, sdk::rt::FlameState_burning) = 1;
         Step(instance, j, 0, true);
         const int n = shown;
-        if (n < 1 || n > most) return "its beginning";
+        if (auto why = recovery::Beginning(n, most)) return why;
         const auto age_of = [&](int i) -> Address { return At<Address>(s, sdk::rt::FlameState_ages) + (Address)i * kAgeSize; };
         const auto particle = [&](int i) -> Address { return At<Address>(s, sdk::rt::ParticleState_data) + (Address)i * kParticleSize; };
         std::vector<int> who(n);
@@ -277,19 +281,18 @@ const char* FilmLayer(Address instance, int j, Film& film) {   // null, or why n
     film.parts.push_back(p);
     return nullptr;
 }
-const char* FilmAll(Address kind, Film& f) {
-    const Address o = NewObject(kind), instance = At<Address>(o, sdk::rt::FlightFlame_instance);
+recovery::Error FilmAll(Address kind, Film& f) {
     const int n = At<int>(At<Address>(kind, sdk::rt::FlameKind_effect), sdk::rt::FlightEffect_layerCount);
-    const char* why = nullptr;
-    if (!At<Address>(g_base, sdk::glob::Flame_ColourOrder)) why = "no order of colours";
-    else if (!instance || n < 1 || n > kMaxLayers || At<int>(instance, sdk::rt::FlightInstance_stateCount) != n) why = "its layers";
-    else if (At<int>(instance, sdk::rt::FlameInstance_forces) > 0) why = "a force that lives";
+    const Address o = NewObject(kind), instance = o ? At<Address>(o, sdk::rt::FlightFlame_instance) : 0;
+    auto why = recovery::Ready(n, instance != 0, instance ? At<int>(instance, sdk::rt::FlightInstance_stateCount) : 0,
+                               instance && At<int>(instance, sdk::rt::FlameInstance_forces) > 0,
+                               At<Address>(g_base, sdk::glob::Flame_ColourOrder) != 0);
     for (int j = 0; !why && j < n; ++j) why = FilmLayer(instance, j, f);
-    Delete(o);
+    if (o) Delete(o);
     return why;
 }
-const char* Guarded(Address kind, Film& f) {
-    __try { return FilmAll(kind, f); } __except (EXCEPTION_EXECUTE_HANDLER) { return "a fault while filming it"; }
+recovery::Error Guarded(Address kind, Film& f) {
+    __try { return FilmAll(kind, f); } __except (EXCEPTION_EXECUTE_HANDLER) { return recovery::kFault; }
 }
 Film* FilmOf(Address kind) {
     const Address effect = At<Address>(kind, sdk::rt::FlameKind_effect);
@@ -297,17 +300,28 @@ Film* FilmOf(Address kind) {
     auto& f = g_films[effect];
     if (f) {   // a kind is an effect in one size: many share one film
         if (f->named.insert(kind).second && f->why.empty()) Log("craft_exhaust: %s is the same effect, size %.3f", NameOf(kind).c_str(), At<float>(kind, sdk::rt::FlightFlameType_scale));
-        return f.get();
+        if (!f->sample.waiting() || !f->sample.retry(GetTickCount64())) return f.get();
+    } else {
+        f = std::make_unique<Film>();
+        f->named.insert(kind);
     }
-    f = std::make_unique<Film>();
-    f->named.insert(kind);
     LARGE_INTEGER a, b, q;
     QueryPerformanceCounter(&a), QueryPerformanceFrequency(&q);
-    const char* why = Guarded(kind, *f);
+    const auto why = Guarded(kind, *f);
     QueryPerformanceCounter(&b);
     const int us = (int)((b.QuadPart - a.QuadPart) * 1000000 / q.QuadPart);
     g_total.record_us += us;
-    if (why) return f->texels.clear(), Refuse(*f, kind, why, false), f.get();
+    if (why) {
+        f->parts.clear(), f->texels.clear(); // never mix partial layers into the next attempt
+        g_film_errors.failure(f->sample, why, GetTickCount64());
+        Refuse(*f, kind, why.text, false);
+        return f.get();
+    }
+    if (!f->why.empty()) {
+        g_film_errors.success(f->sample);
+        f->why.clear();
+        --g_total.refused;
+    }
     ++g_total.films;
     Log("craft_exhaust: %s filmed in %.1f ms, size %.3f, %d layers", NameOf(kind).c_str(), us / 1000., At<float>(kind, sdk::rt::FlightFlameType_scale), (int)f->parts.size());
     for (const auto& p : f->parts) {   // the colour can be compared with `color` in the asset file
@@ -320,16 +334,24 @@ Film* FilmOf(Address kind) {
 // ---- which flames a craft has
 
 bool Fits(const Flame& f) { return f.film && f.film->why.empty(); }
-int FlameOf(Address entity, int i) {   // of an emitter the engine attached; -1: not to be taken
+int FlameOf(Address entity, int i, uint64_t* pending = nullptr, recovery::Error* issue = nullptr) {
     const Address info = Info(entity, i), o = At<Address>(info), mesh = At<Address>(entity, sdk::rt::FlightEntity_mesh);
-    if (!o || At<Address>(o) != g_base + sdk::glob::Flight_FlameTable || At<Address>(info, sdk::rt::FlightFlame_second) || !At<uint8_t>(info, sdk::rt::FlightFlame_active) || !mesh ||
-        !At<Address>(o, sdk::rt::FlightFlame_instance)) return -1;
+    if (!o || At<Address>(o) != g_base + sdk::glob::Flight_FlameTable || At<Address>(info, sdk::rt::FlightFlame_second) || !At<uint8_t>(info, sdk::rt::FlightFlame_active) || !mesh) return -1;
+    if (!At<Address>(o, sdk::rt::FlightFlame_instance)) {
+        if (issue) *issue = {"emitter instance not ready", true};
+        return -1;
+    }
     const Address type = At<Address>(mesh, sdk::rt::FlightMesh_type), kind = At<Address>(o, sdk::rt::FlightFlame_type), from = At<Address>(info, sdk::rt::FlightFlame_from);
     const int node = At<int>(info, sdk::rt::FlightFlame_node), how = At<int>(info, sdk::rt::FlightFlame_how);
     if (At<Address>(info, sdk::rt::FlameInfo_entity) != entity || (from && from != mesh) || (from && (how == 1 || how == 3))) return -1;
     for (size_t k = 0; k < g_flames.size(); ++k) {
         const Flame& f = g_flames[k];
-        if (f.kind == kind && f.mesh == type && f.node == node && f.how == how && (*(const Address*)(f.info + sdk::rt::FlightFlame_from) != 0) == (from != 0)) return Fits(f) ? (int)k : -1;
+        if (f.kind == kind && f.mesh == type && f.node == node && f.how == how && (*(const Address*)(f.info + sdk::rt::FlightFlame_from) != 0) == (from != 0)) {
+            // Only resample on a live observation of this kind, never from the timer thread.
+            if (f.film && f.film->sample.waiting() && f.film->sample.retry(GetTickCount64())) FilmOf(kind);
+            if (pending && f.film) *pending = f.film->sample.next();
+            return Fits(f) ? (int)k : -1;
+        }
     }
     if (g_flames.size() >= 4096) return -1;
     Flame f{};
@@ -339,6 +361,7 @@ int FlameOf(Address entity, int i) {   // of an emitter the engine attached; -1:
         f.placed = true, f.at = At<Matrix>(At<Address>(type, sdk::rt::FlightType_nodes) + (Address)node * sdk::rt::FlightType_nodeSize + sdk::rt::FlightType_nodeMatrix);
     f.scale = At<float>(kind, sdk::rt::FlightFlameType_scale);
     f.film = FilmOf(kind);
+    if (pending && f.film) *pending = f.film->sample.next();
     g_flames.push_back(f);
     return Fits(f) ? (int)g_flames.size() - 1 : -1;
 }
@@ -387,8 +410,8 @@ void EventDetour(Address entity, Address event) {
     if (!kind || At<Address>(event, sdk::rt::FlameEvent_beam) || At<Address>(event, sdk::rt::FlameEvent_sound) || At<Address>(event, sdk::rt::FlameEvent_entity) || At<Address>(event, sdk::rt::FlameEvent_call) ||
         !At<uint8_t>(event, sdk::rt::FlightEvent_once)) return g_event(entity, event);
     const auto known = g_events.find(event);
-    if (known != g_events.end()) {
-        const int k = known->second;
+    if (known != g_events.end() && (known->second.flame >= 0 || !known->second.retry(GetTickCount64()))) {
+        const int k = known->second.flame;
         if (k >= 0 && mesh && Fits(g_flames[k]) && g_flames[k].mesh == At<Address>(mesh, sdk::rt::FlightMesh_type) && g_flames[k].kind == kind && Take(c->second, k, 0)) {
             Add(g_total.spared, 1);
             return;
@@ -398,8 +421,9 @@ void EventDetour(Address entity, Address event) {
     }
     const int before = Count(entity);
     g_event(entity, event);
-    const int k = Count(entity) == before + 1 ? FlameOf(entity, before) : -1;
-    g_events[event] = k;
+    auto& entry = g_events[event]; // this real event fired once; never replay an earlier one
+    const int k = entry.observe(before, Count(entity), g_event_errors, GetTickCount64(),
+        [&](uint64_t& due, recovery::Error& issue) { return FlameOf(entity, before, &due, &issue); });
     if (k < 0 || !Take(c->second, k, 0)) { Add(g_total.engine, 1); return; }
     Remove(entity, before);
     Add(g_total.spared, 1);
@@ -443,6 +467,7 @@ std::unordered_map<void*, std::shared_ptr<Program>> g_programs;   // by the engi
 std::unordered_map<std::string, std::shared_ptr<Program>> g_texts;
 std::vector<std::shared_ptr<Program>> g_waiting;
 bool g_wanted = false, g_working = false;
+recovery::Worker g_compiler;  // queue state under g_shader_mutex
 std::atomic<int> g_workers{0};
 std::atomic<bool> g_stop{false};
 
@@ -471,7 +496,11 @@ DWORD WINAPI Work(void*) {
         std::shared_ptr<Program> p;
         {
             std::lock_guard<std::mutex> l(g_shader_mutex);
-            if (g_waiting.empty() || g_stop) { g_working = false; break; }
+            if (g_waiting.empty() || g_stop) {
+                if (!g_stop) g_compiler.drained();
+                g_working = false;
+                break;
+            }
             p = std::move(g_waiting.back()), g_waiting.pop_back();
         }
         Compile(*p);
@@ -479,13 +508,17 @@ DWORD WINAPI Work(void*) {
     g_workers.fetch_sub(1, std::memory_order_release);   // the last thing done with the plugin's data
     return 0;
 }
-void Kick() {   // with the lock
+void Kick(bool service = false) {   // with the lock
     if (!g_wanted || g_working || g_waiting.empty() || g_stop) return;
-    ++g_workers;
-    const HANDLE h = CreateThread(nullptr, 0, &Work, nullptr, 0, nullptr);
-    if (!h) { --g_workers; return; }
-    g_working = true;
-    SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL), CloseHandle(h);
+    if (!service && g_compiler.retry.failures()) return; // subsequent attempts on the settings worker only
+    g_compiler.launch(GetTickCount64(), [] {
+        ++g_workers;
+        const HANDLE h = CreateThread(nullptr, 0, &Work, nullptr, 0, nullptr);
+        if (!h) { --g_workers; return false; }
+        g_working = true;
+        SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL), CloseHandle(h);
+        return true;
+    });
 }
 
 // ---- drawing
@@ -652,19 +685,24 @@ void ShaderText(void* shader, const char* text) {
 void Install(uintptr_t base) {
     g_base = base;
     g_ready = Same() && instances::KeepsTexts() && MH_CreateHook((void*)(base + sdk::fn::Flame_Event), (void*)&EventDetour, (void**)&g_event) == MH_OK;
+    if (!g_ready) state::Note(state::Id::ExhaustHook, state::Level::Locked, "layout, shader capture or event hook unavailable");
     Log("craft_exhaust: %s", g_ready ? "engine code verified" : "unavailable (engine code differs or a hook failed)");
 }
 
 void Apply(int mode, bool possible) {
     if (!g_ready || mode != 1 || fault::On(fault::kLayout)) mode = 0;
     static bool said = false;
-    if (mode && !possible && !said) Log("craft_exhaust: off, it needs craft_display=1 or 2 and particle_batch=1");
+    if (mode && !possible && !said) {
+        Log("craft_exhaust: off, it needs craft_display=1 or 2 and particle_batch=1");
+        state::Note(state::Id::ExhaustHook, state::Level::Partial, "requires craft display and particle batch");
+    } else if (said && (!mode || possible)) state::Clear(state::Id::ExhaustHook);
     said = mode && !possible;
     if (!possible) mode = 0;
     if (mode == g_mode.load()) return;
     static bool hooked = false;
     if (mode && !hooked && !(hooked = MH_EnableHook((void*)(g_base + sdk::fn::Flame_Event)) == MH_OK)) {
         Log("craft_exhaust: the entity events could not be hooked");
+        state::Note(state::Id::ExhaustHook, state::Level::Locked, "entity event hook enable failed");
         g_ready = false;
         return;
     }
@@ -675,7 +713,10 @@ void Apply(int mode, bool possible) {
         g_mode.store(0);
         for (int i = 0; i < 6000 && g_on; ++i) Sleep(5);
         if (!g_on && MH_DisableHook((void*)(g_base + sdk::fn::Flame_Event)) == MH_OK) hooked = false;
-        else if (g_on) Log("craft_exhaust: flames were not returned; hook remains installed");
+        else if (g_on) {
+            state::Note(state::Id::ExhaustDrain, state::Level::Waiting, "pending_game_thread_ack");
+            Log("craft_exhaust: flames were not returned; hook remains installed");
+        }
     }
     if (mode) {
         std::lock_guard<std::mutex> l(g_shader_mutex);
@@ -683,7 +724,13 @@ void Apply(int mode, bool possible) {
         g_wanted = true;
         Kick();
     }
+    if (mode) state::Clear(state::Id::ExhaustDrain);
     g_mode.store(mode);   // the game's thread takes it up at its next frame
+}
+void Service() {
+    if (g_compiler.available() || !g_mode.load(std::memory_order_relaxed) || g_stop) return;
+    std::lock_guard<std::mutex> l(g_shader_mutex);
+    if (g_compiler.retry.failures() && !g_compiler.retry.exhausted()) Kick(true);
 }
 void Shutdown() {
     g_stop = true;
@@ -694,7 +741,9 @@ void Shutdown() {
 
 void AskAgain() {   // what was refused only for the graphics card's sake
     for (auto& [_, f] : g_films) if (f->again) f->why.clear(), f->again = false, --g_total.refused, ++g_total.films;
-    g_events.clear();
+    state::Clear(state::Id::ExhaustShader);
+    // A shader reload must not grant extra retries to an unrelated incomplete event.
+    std::erase_if(g_events, [](const auto& e) { return !e.second.probe.timer.failures() && !e.second.filmDue; });
 }
 bool Asked() { return g_mode.load(std::memory_order_relaxed) != 0; }
 void Anew() { g_anew = g_total.refused.load() > 0; }
@@ -703,15 +752,19 @@ bool Want() {
     const int m = g_mode.load(std::memory_order_relaxed);
     if (m != seen) {
         seen = m, g_rest = 0;
+        state::Clear(state::Id::ExhaustRest);
         if (m) AskAgain();
     }
-    if (!m) return false;
+    // flock::Exhaust hands back every flame on this transition. Do not disturb
+    // g_mode: the settings worker must still be able to restart the compiler.
+    if (!m || !g_compiler.available()) return false;
     if (std::exchange(g_anew, false)) return AskAgain(), false;   // everything goes back for a frame
     if (g_again) return g_again = false;
     if (!g_rest) return true;
     if (GetTickCount64() < g_rest) return false;
     if (!Recovered()) { g_rest = GetTickCount64() + kRest; return false; }
     g_rest = 0;
+    state::Clear(state::Id::ExhaustRest);
     Log("craft_exhaust: drawing again");
     return true;
 }
@@ -751,6 +804,7 @@ void Switch(bool on, float rate) {
     if (on == g_on) return;
     const uint64_t t = GetTickCount64();
     g_on = on;
+    if (!on) state::Clear(state::Id::ExhaustDrain);
     uint64_t n = 0;
     for (auto& [entity, f] : g_crafts) {
         if (on) { Look(entity, f), n += TakeAll(entity, f); continue; }   // its state may have changed in the meantime
@@ -820,9 +874,13 @@ void Layer(int view, Address kind, Address renderer, unsigned layer) {
     if (!state) { Add(g_total.missed, 1); return; }   // still compiling
     if (state == 1 && !p->shader && FAILED(g_device->CreateVertexShader(p->code.data(), p->code.size(), nullptr, &p->shader))) p->shader = nullptr;
     if (!p && !instances::Seen(bound.shader)) instances::Missed();
-    const std::string why = !p ? "its shader is not known" : state != 1 ? "its shader: " + p->why : !p->shader ? "the driver refuses its shader" : !Added(c) ? "not added to the picture" : "";
+    const bool nonAdditive = p && state == 1 && p->shader && !Added(c);
+    const std::string why = !p ? "its shader is not known" : state != 1 ? "its shader: " + p->why : !p->shader ? "the driver refuses its shader" : nonAdditive ? recovery::kNonAdditive.text : "";
     if (!why.empty()) {
-        --g_total.films, Refuse(film, kind, why, true);
+        --g_total.films, Refuse(film, kind, why, !nonAdditive);
+        if (nonAdditive) g_film_errors.failure(film.sample, recovery::kNonAdditive, 0);
+        else ::perf::state::Note(::perf::state::Id::ExhaustShader, ::perf::state::Level::Partial,
+                                 !p ? "shader_unknown" : state != 1 ? "shader_compile" : "shader_create");
         g_again = true;
         return;
     }

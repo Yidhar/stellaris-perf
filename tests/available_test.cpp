@@ -6,6 +6,7 @@
 namespace perf {
 void Log(const char*, ...) {}
 std::wstring LogDirectory() { return {}; }
+bool OnTickThread() { return true; }
 ScopeKey researchKey{};
 bool BuildScopeKey(const void* ptr, ScopeKey* key) {
     if (ptr!=&researchKey) return false;
@@ -272,6 +273,114 @@ int run() {
         return U{1};
     });
     joined::exercise();
+    // Traces taken from actual first draws, independent of a running game.
+    using namespace default_fitting;
+    CHECK(Predict(1078381310u,3206272693u)==460248920u);
+    CHECK(Predict(639927856u,4179789591u)==364431328u);
+    CHECK(Predict(42,UINT32_MAX+uint32_t{1})==Predict(42,0));
+    Prediction jobs[]={{{1,11,0,0},1},{{2,11,0,1},2},{{3,11,1,0},4},{{4,99,1,0},2}};
+    CHECK(End(jobs,4,0)==2 && End(jobs,4,1)==2 && End(jobs,4,2)==3);
+    CHECK(End(jobs,4,3)==4);
+    uint32_t replays=0;
+    CHECK(Retry(replays) && Retry(replays) && Retry(replays));
+    CHECK(!Retry(replays) && replays==3);
+    auto key=jobs[0].key;
+    for (unsigned j=0;j<4;++j) {
+        auto other=key;
+        if (j==0) ++other.index;
+        if (j==1) ++other.actor;
+        if (j==2) ++other.owner;
+        if (j==3) ++other.flag;
+        CHECK(!(key==other));
+    }
+    defaults::Result l,r;
+    CHECK(default_fields::take(l.first,0,image) && default_fields::take(r.first,0,image));
+    l.scores.push_back({item,5});r.scores.push_back({item,5});l.split=r.split=1;
+    char why[200]{};
+    CHECK(defaults::equal(l,r,why,sizeof why,false));
+    r.scores[0].value=6;CHECK(!defaults::equal(l,r,why,sizeof why,false));
+    r.scores[0].value=5;r.scores[0].component+=1;
+    CHECK(!defaults::equal(l,r,why,sizeof why,false));
+    r.scores[0].component=item;r.unexpected=1;
+    CHECK(!defaults::equal(l,r,why,sizeof why,false));
+    r.unexpected=0;l.draws=1;r.draws=2;
+    CHECK(!defaults::equal(l,r,why,sizeof why,true));
+    defaults::Item temp{};
+    defaults::Window trial{};
+    defaults::Demand request{};
+    temp.left.object=U(component);
+    temp.left.thread=GetCurrentThreadId()+1;
+    defaults::handBack(trial,temp,request,U(component));
+    CHECK(!temp.left.object && trial.adopted==1 && trial.workerAdopted==1 && trial.workerValid==1);
+    CHECK(defaults::release(temp.left));
+    defaults::History plan{};
+    trial.hist=&plan;
+    trial.mode=1;trial.active=true;
+    plan.sequence.push_back(jobs[0]);
+    trial.wave.resize(1);trial.wave[0].origin=99;
+    CHECK(defaults::select(trial,jobs[0],0,99)==&trial.wave[0]);
+    trial.retriesUsed=3;
+    CHECK(!defaults::select(trial,jobs[0],0,100) && trial.wave.empty() && trial.stop && trial.retriesUsed==3);
+    CHECK(defaults::needed(Defaults) && defaults::needed(Add) && defaults::needed(Random) && defaults::needed(Commit));
+    CHECK(!defaults::needed(Candidates));
+    SetDefaults(-1); CHECK(default_fitting::requested.load()==0);
+    SetDefaults(3); CHECK(default_fitting::requested.load()==3);
+    SetDefaults(4); CHECK(default_fitting::requested.load()==0);
+    // No ticket from a plain console ResearchAllTechs. A real initialization
+    // must consume two ordered serial grants and an immediately preceding
+    // matching technology pass on the same country.
+    namespace br=defaults::repeat;
+    CHECK(!br::allowed(0,br::InitTech,true,true));
+    CHECK(!br::allowed(1,br::InitTech,true,true));
+    CHECK(br::allowed(2,br::InitTech,true,false));
+    CHECK(!br::allowed(2,br::InitTech,false,true));
+    CHECK(!br::allowed(2,br::Final,true,true));
+    CHECK(!br::allowed(3,br::Final,true,false));
+    CHECK(br::allowed(3,br::Final,true,true));
+    CHECK(!br::allowed(3,br::Final,false,true));
+    br::Frame chain{}; chain.id=1;chain.day=12;chain.mode=3;chain.size=2;
+    chain.suffix[0]=15; chain.suffix[1]=27;
+    CHECK(chain==chain);
+    auto altered=chain;altered.suffix[0]++;
+    CHECK(!(altered==chain));
+    altered=chain;altered.tokens[2]++;
+    CHECK(!(altered==chain));
+    altered=chain;altered.id++;
+    CHECK(!(altered==chain));
+    altered=chain;altered.day++;
+    CHECK(!(altered==chain));
+    std::vector<Prediction> sequence;
+    for (uint32_t n=0;n<minWave;n++) sequence.push_back({{n,25,0,0},2});
+    auto earlier=sequence;
+    earlier[0].draws=1;
+    CHECK(br::samePlan(earlier,sequence));
+    CHECK(br::singleOwner(sequence,25));
+    earlier[1].key.index++;
+    CHECK(!br::samePlan(earlier,sequence));
+    sequence[0].key.owner=1;
+    CHECK(!br::singleOwner(sequence,25));
+    defaults::Window donor{},receiver{};
+    defaults::History empty{};
+    receiver.hist=&empty;receiver.day=40;donor.day=39;
+    for(uint32_t n=0;n<minWave;n++)donor.actual.push_back({{n,381,1,0},2});
+    br::storeFederation(donor);
+    CHECK(!br::borrow(receiver,0,{0,381+128,1,0}));
+    CHECK(!br::borrow(receiver,0,{0,381,0,0}));
+    CHECK(!br::borrow(receiver,0,{1,381,1,0}));
+    receiver.birthSite=true;
+    CHECK(!br::borrow(receiver,0,{0,381,1,0}));
+    receiver.birthSite=false;
+    CHECK(!br::borrow(receiver,0,{0,381,1,0}));
+    receiver.actual.assign(47,{{0,63,0,0},2});
+    CHECK(!br::borrow(receiver,47,{0,381+128,1,0}));
+    CHECK(!br::borrow(receiver,47,{0,381,0,0}));
+    CHECK(!br::borrow(receiver,47,{1,381,1,0}));
+    CHECK(br::borrow(receiver,47,{0,381,1,0}));
+    CHECK(empty.sequence.size()==47+minWave && !br::borrow(receiver,47,{0,381,1,0}));
+    br::clear();
+#include "defaults_cold.inc"
+#include "defaults_draft.inc"
+#include "defaults_cooldown.inc"
     VirtualFree(reinterpret_cast<void*>(image),0,MEM_RELEASE);
     std::printf("available_test: %u checks, %u failed\n",tests,errors);
     return errors?1:0;

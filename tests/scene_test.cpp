@@ -4,6 +4,7 @@
 #include "../perf/src/scene/player.hpp"
 
 #include <d3dcompiler.h>
+#include "../perf/include/perf_retry.hpp"
 
 #include <cstdio>
 #include <thread>
@@ -149,6 +150,75 @@ static Camera Eye(float x, float y) {
 static long Refs(IUnknown* p) { p->AddRef(); return (long)p->Release(); }
 
 int main() {
+    {
+        using namespace perf::retry;
+        Backoff r, other;
+        uint64_t t = 1ull << 34;
+        CHECK(r.Ready(t) && !r.Success(t));
+        for (auto seconds : {2u, 4u, 8u, 16u, 32u, 60u, 60u}) {
+            CHECK(r.Fail(t) == seconds);
+            t += 1000ull * seconds;
+            CHECK(!r.Ready(t - 1) && r.Ready(t) && other.Ready(t - 1));
+        }
+        CHECK(r.Success(t) && !r.Success(t + 59999) && r.Delay() == 60);
+        r.Interrupt();
+        CHECK(!r.Success(t + 70000) && r.Delay() == 60);
+        CHECK(!r.Success(t + 130000) && !r.Delay());
+        CHECK(r.Fail(t + 130001) == 2);
+        r.Reset();
+        CHECK(r.Ready(t) && !r.Delay() && !r.Success(t));
+        CHECK(!Permanent(DXGI_STATUS_OCCLUDED) && !Permanent(DXGI_ERROR_WAIT_TIMEOUT));
+        CHECK(!Permanent(E_OUTOFMEMORY) && !Permanent(E_FAIL));
+        CHECK(Permanent(DXGI_ERROR_DEVICE_REMOVED) && Permanent(DXGI_ERROR_DEVICE_RESET));
+        CHECK(Permanent(DXGI_ERROR_DEVICE_HUNG) && Permanent(E_NOINTERFACE));
+    }
+    {
+        using namespace perf::retry;
+        // A visibility pause is not a failure. It preserves the last level
+        // but cannot grow it, even while we receive thousands of polls.
+        Backoff r;
+        WindowGate w;
+        uint64_t t = 1ull << 34;
+        for (bool covered : {false, true}) {
+            CHECK(w.Pause(covered));
+            for (int i = 0; i < 900; ++i, t += 100) {
+                CHECK(!w.Observe(r, t, true, false));
+                CHECK(!w.PollDue(t + 99) && !w.Pause(covered));
+                CHECK(r.Ready(t) && !r.Delay());
+            }
+            CHECK(w.PollDue(t) && w.Observe(r, t, false, false));
+            w.Starting(t);
+            CHECK(w.First() && w.Presented(t + 50));
+            CHECK(!w.First() && !w.Presented(t + 60));
+            CHECK(!w.Observe(r, t + 1049, false, true));
+            CHECK(w.Observe(r, t + 1050, false, true));
+            t += 1100;
+        }
+        for (bool restore : {false, true}) {
+            w.Reset();
+            r.Reset();
+            for (auto delay : {2u, 4u, 8u, 16u}) {
+                w.NewFailure();
+                CHECK(r.Fail(t) == delay);
+                if (delay != 16) t += 1000ull * delay;
+            }
+            CHECK(!w.Observe(r, t, restore, false));
+            CHECK(!w.Observe(r, t + 100, restore, false));
+            CHECK(w.Observe(r, t + 200, false, !restore));
+            CHECK(r.Ready(t + 200) && r.Delay() == 16);
+            w.Starting(t + 200);
+            w.NewFailure();
+            CHECK(r.Fail(t + 250) == 32);
+            CHECK(!w.Observe(r, t + 350, false, true));   // still foreground
+            CHECK(!w.Observe(r, t + 450, false, false));
+            CHECK(!w.Observe(r, t + 550, false, true));   // throttle the next edge
+            CHECK(w.Observe(r, t + 1200, false, true));
+            CHECK(r.Delay() == 32 && r.Success(t + 1200));
+            r.Interrupt();
+            CHECK(!r.Success(t + 91200) && r.Delay() == 32);
+            CHECK(!r.Success(t + 151200) && !r.Delay());
+        }
+    }
     Rig rig;
     ID3D11DeviceContext* first = nullptr;
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &rig.device, nullptr, &first))) return printf("no software renderer\n"), 1;
