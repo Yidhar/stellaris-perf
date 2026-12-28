@@ -86,12 +86,14 @@ bool publish(){
     }
     return good;
 }
+void activateFlags();
 void initGame(void* self){
     if(!entered.exchange(true) && ready.load() && NameGuardArmed){
         try{
             io=IO::from_image(image);
             if(io.mem.empty && publish()){
                 InterlockedExchange(&WideActive,1);
+                activateFlags();
                 state::Clear(state::Id::VariableNames);
                 Log("variable_names: active=%d at InitGame; original names=%u, %zu sites",mode,
                     load<uint32_t>(WideLegacy,sdk::rt::CPdxArray_count),number);
@@ -107,6 +109,11 @@ void initGame(void* self){
 template<class T> bool hook(uintptr_t rva,T detour,T& orig) {
     auto* ptr=reinterpret_cast<void*>(image+rva);
     return MH_CreateHook(ptr,(void*)detour,(void**)&orig)==MH_OK && EnableHook(ptr)==MH_OK;
+}
+#include "wide_flag_install.hpp"
+void activateFlags(){
+    wf::start();
+
 }
 } // anonymous
 void Install(uintptr_t base) {
@@ -149,6 +156,10 @@ void Install(uintptr_t base) {
         hook(sdk::fn::VMap_Print,print,nativePrint) &&
         hook(sdk::fn::VMap_EraseMatching,filter,nativeFilter) &&
         hook(sdk::fn::NameId_InitGame,initGame,nativeInit);
+    if(prepared && wf::request){
+        wf::staged=wf::prepare();
+        if(!wf::staged)wf::disable("group_or_fingerprint");
+    }
     if(!prepared)state::Note(state::Id::VariableNames,state::Level::Locked,"hook_group");
     if(!prepared)Log("variable_names: hook group not complete, forwarding only");
 }
@@ -165,6 +176,7 @@ void Service(bool force) {
     if(force && oracle)narrow.report();
     static std::atomic<unsigned> polls{};
     if(!force && ++polls%15!=0)return;
+    wf::report();
     Log("variable_names: mode=%d shared=%u private=%u reads=%llu assignments=%llu archive=%llu checks=%llu diff=%llu errors=%llu shadow_fail=%llu invalid_set=%llu no_id=%u grow=%llu copy=%llu mixed=%llu dynamic=%llu narrow_total=%llu narrow_unknown=%llu",
         mode,load<uint32_t>(WideLegacy,sdk::rt::CPdxArray_count),reg->next.load()-0x10000u,
         totals.reads.load(), totals.assignments.load(),totals.written.load(),totals.checks.load(),

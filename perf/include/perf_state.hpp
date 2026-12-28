@@ -19,7 +19,7 @@ enum class Id {
     Opinion, Rule, ExhaustDrain, FleetSources, DecisionPrefix, BypassAccess, AiContext, FleetVerify,
     PopFlush, ShipsRecords, TrailRest, TurretAhead, TurretAheadSwitch, SceneIdle, SceneRate, DesignTimers,
     FrameWait, UiProbe, ProbeSwitch, NodeTrace, Phase, PhaseSwitch, ScopeSwitch, GatewayTrace,
-    AppUpdate, MicroPhase, DailyPhase, BypassGuards, DefaultsCooldown, FailedPath, NameGuard, VariableNames,
+    AppUpdate, MicroPhase, DailyPhase, BypassGuards, DefaultsCooldown, FailedPath, NameGuard, VariableNames, WideFlags,
     OpinionPrefix, OpinionTrigger, OpinionProfile, ScriptProfiler, StarSources, MilitaryBorder,
     MilitaryIndex, MilitaryPrune, RouteProfile, ProofFleetVerify, Count
 };

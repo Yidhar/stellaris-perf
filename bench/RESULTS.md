@@ -668,6 +668,34 @@ hooks then, one after the other.
 
 Data: [`simulation-0.12.0`](data/simulation-0.12.0).
 
+## 0.12.1: script flags beyond the 16-bit name table (Stellaris 4.6.2)
+
+0.12.0 gave script variables a table of their own, but flags still shared the engine's 65,535 names with the event targets.
+About 49,000 of the 58,600 names of `heavy46_2280` (14 mods) are flags the scripts register while they load, so more mods
+fill the table again, and a flag without a number is never set. With `wide_flags`, new flag names go to a table of the
+plugin once 60,000 names are in use; the rest of the engine's table stays free for event targets.
+
+Tested with a mod that only adds names:
+
+| | `wide_flags=0` | `wide_flags=1` |
+|---|---:|---:|
+| `heavy46_2280` and 40,000 more names: names in the engine's table | 65,535 (full) | 60,846 |
+| flags in the plugin's table | | 39,085 |
+| test flags in the save (30 kinds of objects, static and `flag@scope`, timed, 1,000 on one object) | 0 | 1,176 |
+
+- A save of one paused moment is the same byte for byte with 40,000 unused names more and without them, on or off. The same
+  holds for `b46_2350` (no mods) with 55,000.
+- Check mode compares every lookup with the spelling: 162 million lookups in 360 days with the table overflowing, no
+  difference. The plugin's table grew by 128 KB in that year.
+- The limit crossed in play (59,947 names after loading, crossed on the third day), and while a save is read: both work.
+- Cost of the `has_*_flag` lookups while overflowing, per game day: main thread 2.86 to 2.75 ms, all worker threads
+  together 12.5 to 14.0 ms, one session of 30 days each. Below 60,000 names nothing changes.
+
+Not tried in the game: flags on ideologies and in the DLC recommendations, and multiplayer. A flag an old save has already
+lost does not come back. Without the plugin, the names beyond the engine's table are lost as before.
+
+Data: [`wide-flags-0.12.1`](data/wide-flags-0.12.1).
+
 ## Tried, no measurable effect (not shipped)
 
 | Idea | Save | Wall time | Process CPU |

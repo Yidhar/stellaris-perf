@@ -40,6 +40,7 @@ add_library(stellaris_perf SHARED
     perf/src/perf_name_wide.cpp
     perf/src/perf_name_reverse.asm
     perf/src/perf_name_gates.asm
+    perf/src/perf_flag_bridge.asm
     perf/src/perf_alloc.cpp
     perf/src/perf_combat.cpp
     perf/src/perf_sim_prefetch.cpp
@@ -119,6 +120,14 @@ macro(pf_equ target_name field)
     string(APPEND _pf_output "PF_${target_name} EQU 0${_pf_hex}h\n")
 endmacro()
 pf_equ(NameStringSize CString_size)
+pf_equ(WideFlag_ReadNameSP WideFlag_ReadNameSP)
+pf_equ(WideFlag_ReadDateBP WideFlag_ReadDateBP)
+pf_equ(WideFlag_ReadDaysSP WideFlag_ReadDaysSP)
+pf_equ(WideFlag_WriteDaysBP WideFlag_WriteDaysBP)
+pf_equ(WideFlag_HasDI WideFlag_HasDI)
+pf_equ(WideFlag_HasSI WideFlag_HasSI)
+pf_equ(WideFlag_DaysDI WideFlag_DaysDI)
+pf_equ(WideFlag_DaysSI WideFlag_DaysSI)
 pf_equ(NameId_inserted NameId_inserted)
 pf_equ(NameId_target NameId_target)
 pf_equ(CFleet_id CFleet_id)
@@ -242,7 +251,9 @@ add_executable(available_test tests/available_test.cpp)
 target_include_directories(available_test PRIVATE perf/include sdk)
 target_link_libraries(available_test PRIVATE minhook)
 
-add_executable(name_id_test tests/name_id_test.cpp perf/src/perf_name_gates.asm perf/src/perf_name_reverse.asm perf/src/perf_name_wide.cpp)
+add_executable(wide_flag_test tests/wide_flag_test.cpp)
+target_include_directories(wide_flag_test PRIVATE perf/include perf/src sdk)
+add_executable(name_id_test tests/name_id_test.cpp perf/src/perf_flag_bridge.asm perf/src/perf_name_gates.asm perf/src/perf_name_reverse.asm perf/src/perf_name_wide.cpp)
 target_include_directories(name_id_test PRIVATE perf/include perf/src sdk "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(name_id_test PRIVATE minhook)
 
@@ -256,7 +267,7 @@ foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test)
 endforeach()
 target_link_libraries(galaxy_retry_test PRIVATE d3dcompiler)
 
-foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test stellaris_perf stellaris_bench name_id_test tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
+foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test stellaris_perf stellaris_bench wide_flag_test name_id_test tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

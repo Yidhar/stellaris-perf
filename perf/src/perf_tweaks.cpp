@@ -5,6 +5,7 @@
 #include "perf_hooks.hpp"
 #include "perf_name_ids.hpp"
 #include "perf_name_wide.hpp"
+#include "wide_flag_rows.hpp"
 #include "perf_ship_override_span.hpp"
 #include "perf_engine.hpp"
 #include "perf_shared.hpp"
@@ -1014,30 +1015,40 @@ int StaticFlagLookup(const void* trigger, void* scope, bool* found) {
         const auto get_flags = *(const FnGetFlags*)(*(const uintptr_t*)t + sdk::rt::CHasFlagTrigger_vt_GetFlags);
         const auto* flags = (const unsigned char*)get_flags(trigger, scope);
         if (!flags) return 2;
+        if (id>=wide_flags::spill && name_ids::wide::flagsIssued.load(std::memory_order_acquire)) {
+            *found=name_ids::wide::CheckWideStatic(trigger,flags,id);
+            return 0;
+        }
         const uint16_t* ids = *(const uint16_t* const*)(flags + sdk::rt::CPdxIntegerFlags_ids);
         const int n = *(const int32_t*)(flags + sdk::rt::CPdxIntegerFlags_count);
         *found = n > 0 && ContainsU16(ids, n, id);
+        if(name_ids::wide::verifyFlags)name_ids::wide::CheckStatic(flags,id,*found);
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 2;
     }
 }
 
+inline bool OriginalHas(const void* trigger,void* scope) {
+    if(name_ids::wide::flagsIssued.load(std::memory_order_acquire))
+        return name_ids::wide::CheckFlag(g_orig_has_flag,trigger,scope);
+    return g_orig_has_flag(trigger,scope);
+}
 bool HasFlagDetour(const void* trigger, void* scope) {
     const int mode = g_flag_mode.load(std::memory_order_relaxed);
-    if (mode == 0) return g_orig_has_flag(trigger, scope);
+    if (mode == 0) return OriginalHas(trigger, scope);
     LocalCounts& counts = t_flag_counts;
     bool found = false;
     const int r = StaticFlagLookup(trigger, scope, &found);
     if (r != 0) {
         ++(r == 1 ? counts.misses : counts.bypass);
         counts.Tick(g_flag_stats);
-        return g_orig_has_flag(trigger, scope);
+        return OriginalHas(trigger, scope);
     }
     ++counts.hits;
     counts.Tick(g_flag_stats);
     if (mode == 2) {
-        const bool original = g_orig_has_flag(trigger, scope);
+        const bool original = OriginalHas(trigger, scope);
         if (original != found) g_flag_mismatch.fetch_add(1, std::memory_order_relaxed);
         return original;
     }
@@ -1047,6 +1058,8 @@ bool HasFlagDetour(const void* trigger, void* scope) {
 // The original only touches entries with days > -1 (decrements them, removes those reaching 0);
 // with none it changes nothing.
 void UpdateFlagsDetour(void* flags) {
+    // Overflow rows use the original days column too. No secondary
+    // expiry loop or shadow owner can survive a native swap-and-pop.
     if (!g_expiry_skip.load(std::memory_order_relaxed)) return g_orig_update_flags(flags);
     LocalCounts& counts = t_expiry_counts;
     bool timed = true;

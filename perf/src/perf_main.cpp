@@ -130,6 +130,7 @@ perf::Settings ReadIni(const std::wstring& path) {
     s.startup_script_reader = GetPrivateProfileIntW(L"perf", L"startup_script_reader", 1, p);
     s.tooltip_cache = GetPrivateProfileIntW(L"perf", L"tooltip_cache", 1, p);
     s.tooltip_cache_ms = GetPrivateProfileIntW(L"perf", L"tooltip_cache_ms", 250, p);
+    s.wide_flags = GetPrivateProfileIntW(L"perf", L"wide_flags", 1, p);
     s.variable_names = GetPrivateProfileIntW(L"perf", L"variable_names", 1, p);
     s.name_id_guard = GetPrivateProfileIntW(L"perf", L"name_id_guard", 1, p) == 1;
     s.flag_simd = GetPrivateProfileIntW(L"perf", L"flag_simd", 1, p);
@@ -271,7 +272,7 @@ DWORD WINAPI Worker(LPVOID) {
     const std::wstring dir = PluginDir();
     perf::SetLogDirectory(dir.empty() ? L"" : dir + L"\\logs");
     const uintptr_t base = (uintptr_t)GetModuleHandleA(nullptr);
-    int startupNames=0;
+    int startupNames=0,startupFlags=0;
     bool startupGuard=false;
     perf::Log("stellaris_perf.dll loaded, image base 0x%llX, plugin folder %s", (unsigned long long)base,
               dir.empty() ? "(unknown: no log file, built-in defaults)" : Utf8(dir).c_str());
@@ -289,6 +290,8 @@ DWORD WINAPI Worker(LPVOID) {
                               !startupGuard ? "requires_name_id_guard" : "invalid_mode");
         perf::name_ids::Request(early.name_id_guard);
         perf::name_ids::wide::Request(early.name_id_guard ? early.variable_names : 0);
+        startupFlags=early.wide_flags;
+        perf::name_ids::wide::RequestFlags(startupFlags);
         perf::PrepareSensorStorm(early.sensor_storm_once);
         perf::micro::SetTargetWake(early.combat_target_wake);
         perf::autodesign::Apply(early.design_static,early.design_profile,early.design_batch,early.design_available);
@@ -323,10 +326,11 @@ DWORD WINAPI Worker(LPVOID) {
                 perf::Log("no settings file%s%s: the built-in defaults apply", config_file.empty() ? "" : " at ",
                           Utf8(config_file).c_str());
             }
-            // These two settings describe the live session; a hot edit cannot change either.
-            if(settings.variable_names!=startupNames || settings.name_id_guard!=startupGuard)
-                perf::Log("name_id_guard and variable_names take effect on restart");
+            // These settings describe the live session; a hot edit cannot change either.
+            if(settings.wide_flags!=startupFlags || settings.variable_names!=startupNames || settings.name_id_guard!=startupGuard)
+                perf::Log("name_id_guard, variable_names and wide_flags take effect on restart");
             settings.variable_names=startupNames;
+            settings.wide_flags=startupFlags;
             settings.name_id_guard=startupGuard;
             stamp = now;
             first = false;

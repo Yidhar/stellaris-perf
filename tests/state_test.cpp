@@ -247,7 +247,7 @@ int main() {
     report(); CHECK(has("locked=1[design_defaults_parallel(failed_see_batch_log#1)] partial=0 waiting=0"));
     Clear(Id::Defaults);
     CHECK(defaults.opinion_prefix==1 && defaults.star_sources==1 && defaults.military_border_sources==1);
-    CHECK(defaults.failed_path_proof==1 && defaults.name_id_guard && defaults.variable_names==1);
+    CHECK(defaults.failed_path_proof==1 && defaults.name_id_guard && defaults.variable_names==1 && defaults.wide_flags==1);
     defaults.opinion_prefix=defaults.star_sources=defaults.military_border_sources=2;
     defaults.failed_path_proof=defaults.variable_names=2;
     report(); CHECK(has("locked=0 partial=0 waiting=0 paused=0"));
@@ -288,7 +288,11 @@ int main() {
                     has("military_border_sources(route_mismatch#1)") && has("failed_path_proof(findpath_succeeded#1)"));
     Clear(Id::StarSources);Clear(Id::MilitaryBorder);Clear(Id::FailedPath);
     Note(Id::NameGuard,Level::Locked,"fingerprint");
-    report(); CHECK(has("locked=2[") && has("variable_names(fingerprint#1)") && has("name_id_guard(fingerprint#1)"));
+    report(); CHECK(has("locked=3[") && has("wide_flags(fingerprint#1)") &&
+                    has("variable_names(fingerprint#1)") && has("name_id_guard(fingerprint#1)"));
+    defaults.wide_flags=0;
+    report(); CHECK(has("locked=2[") && !has("wide_flags(fingerprint#1)"));
+    defaults.wide_flags=1;
     Clear(Id::NameGuard);
     defaults.star_sources=defaults.military_border_sources=defaults.failed_path_proof=defaults.variable_names=1;
     report(); CHECK(has("locked=0 partial=0 waiting=0 paused=0"));
@@ -327,6 +331,6 @@ int main() {
     Clear(Id::VariableNames);
     report();CHECK(!has("variable_names(missed_InitGame"));
     Note(Id::VariableNames,Level::Locked,"width_fingerprint");
-    report();CHECK(has("variable_names(width_fingerprint#2)"));
+    report();CHECK(has("variable_names(width_fingerprint#2)") && has("wide_flags(width_fingerprint#2)"));
     std::printf("state: %d checks, %zu reports, no failures\n",checks,lines.size());
 }

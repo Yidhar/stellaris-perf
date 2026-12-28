@@ -95,6 +95,7 @@ struct Settings {
     // has_*_flag: 0 = the game's scan, 1 = SSE2 scan of the same ids (same answer), 2 = verify
     // (the game answers, the SSE2 scan runs too and mismatches are counted)
     int flag_simd = 1;
+    int wide_flags = 1; // Startup only: spill script flag names to the private table.
     int variable_names = 1; // 0 native, 1 separate 32-bit variable names, 2 check by spelling
     bool name_id_guard = true; // startup only: never let unresolved script names overwrite one another
     // Daily flag expiry: skip containers without a timed flag (the game changes nothing there).

@@ -7,6 +7,8 @@
 #include "name_width.hpp"
 #include "perf_state.hpp"
 #include "name_narrow.hpp"
+#include "wide_flag_rows.hpp"
+#include "wide_flag_profile.hpp"
 #include "name_value.hpp"
 #include <windows.h>
 #include <intrin.h>
@@ -68,10 +70,14 @@ FilterFn nativeFilter{};
 classes::AssignFn effects{}, triggers{};
 classes::ValidateFn checkEffects{},checkTriggers{};
 
+#include "wide_flag_runtime.hpp"
+
 bool effect(void* p,const void* t,uint64_t scope){
+    if(wf::assignCommon(p,t,true))return true;
     return !Active()?effects(p,t,scope):classes::Assign(classes::Kind::Effect,effects,p,t,scope,intern);
 }
 bool trigger(void* p,const void* t,uint64_t scope){
+    if(wf::assignCommon(p,t,false))return true;
     return !Active()?triggers(p,t,scope):classes::Assign(classes::Kind::Trigger,triggers,p,t,scope,intern);
 }
 bool effectCheck(const void* p){
@@ -86,6 +92,7 @@ bool triggerCheck(const void* p){
 // mask the marker, even if they look up a non-variable event target.
 struct Resolution {
     bool variable;
+    wf::Frame* flag{};
     Id id=invalid;
     Resolution* parent;
     static thread_local Resolution* top;
@@ -120,6 +127,7 @@ uint16_t* create(uint16_t* out,const void* text) {
         *out=UINT16_MAX;
         return out;
     }
+    if(pc==name_width::dyn_create_return && d && d->flag && wf::bind(d->flag,out,IO::text(text),true))return out;
     if(pc==name_width::read_return) {
         Id key=intern(IO::text(text));
         if(key==invalid) {nativeCreate(out,text);key=*out;}
@@ -142,6 +150,7 @@ uint16_t* lookup(uint16_t* out,const void* view) {
         *out=UINT16_MAX;
         return out;
     }
+    if(pc==name_width::dyn_get_return && d && d->flag && wf::bind(d->flag,out,key(),false))return out;
     for(const auto x:name_width::lookup)if(x==pc){
         store(out,0,reg->lookup(key(),false));
         return out;
@@ -149,15 +158,23 @@ uint16_t* lookup(uint16_t* out,const void* view) {
     for(const auto& m:name_width::mixed)if(m.lookup==pc){
         const auto id=reg->lookup(key(),false);
         auto r=nativeLookup(out,view); // DX must still be the engine flag ID
+        if(wf::live)wf::textKey=flagsIssued.load()?wf::route(key(),false):0;
+        if(wf::live && *out==wf::pool->tag())*out=UINT16_MAX;
         pending={&m,id};
         ++totals.mixed;
         return r;
     }
-    return nativeLookup(out,view);
+    // All direct non-variable lookups, including the inner dynamic
+    // resolver. The reserved blank must not escape as a public ID.
+    auto* result=nativeLookup(out,view);
+    if(wf::live && *out==wf::pool->tag())*out=UINT16_MAX;
+    return result;
 }
 uint16_t* makeDynamic(uint16_t* out,void* scope,const void* target,const void* text,const void* where) {
     if(!Active())return nativeDynamic(out,scope,target,text,where);
-    Resolution d(uintptr_t(_ReturnAddress())-image,true);
+    const auto ret=uintptr_t(_ReturnAddress())-image;
+    Resolution d(ret,true);
+    if(wf::live)d.flag=wf::capture(ret,text);
     nativeDynamic(out,scope,target,text,where);
     return d.finish(out);
 }
@@ -237,11 +254,44 @@ void* inserted(void* pair) {
 } // anonymous
 
 bool Retained() noexcept {return prepared;}
+std::atomic<bool> flagsIssued{};
+bool verifyFlags{};
+void CheckStatic(const void* owner,uint16_t key,bool hit){
+    if(wf::reference)wf::reference->check(wf::columns(owner),key,perf::wide_flags::Result{hit?0:-1},true);
+}
+void RequestFlags(int value) noexcept {
+    if(!value)return;
+    if(!Requested() || (value!=1 && value!=2)){
+        state::Note(state::Id::WideFlags,state::Level::Locked,"needs_variable_names_or_mode");
+        return;
+    }
+    wf::request=value;
+    state::Note(state::Id::WideFlags,state::Level::Partial,"missed_InitGame");
+}
+bool CheckWideStatic(const void* p,const void* owner,uint16_t id){
+    if(id!=UINT16_MAX)return wf::find(wf::columns(owner),id).index>=0;
+    if(auto k=wf::stamp(p,wf::condition)){
+        wf::catchUp();
+        if(!wf::reference && !wf::pool->possible(k))return false;
+        const auto c=wf::columns(owner);
+        const auto result=wf::pool->find(c,k,false);
+        if(wf::reference)wf::reference->check(c,k,result);
+        return result.index>=0;
+    }
+    wf::Frame frame(p,wf::condition,sdk::site::WideFlag_HasResolve);
+    wf::lost(frame,owner,"has");
+    return false;
+}
+bool CheckFlag(FlagTest engine,const void* p,void* scope){
+    wf::Frame f(p,wf::condition,sdk::site::WideFlag_HasResolve);
+    return engine(p,scope);
+}
 bool Active() noexcept {return WideActive!=0;}
 bool Requested() noexcept {return mode!=0;}
 void Request(int value) noexcept {mode=value==1||value==2?value:0;}
 uint16_t* DynamicGet(DynamicFn original,uintptr_t pc,uint16_t* out,void* scope,const void* target,const void* text,const void* where,bool log) {
     Resolution d(pc-image,false);
+    if(wf::live)d.flag=wf::capture(pc-image,text);
     original(out,scope,target,text,where,log);
     return d.finish(out);
 }
@@ -258,6 +308,7 @@ extern "C" bool WideHas(void* vars,Id key,uintptr_t ret) {
     Value v=0;
     bool found=readValue(io.table(vars),key,v);
     if(dual && !found)pending={};
+    if(dual && found && wf::live)wf::textKey=0;
     return found;
 }
 extern "C" Value* WideGet(void* vars,Value* out,Id key){

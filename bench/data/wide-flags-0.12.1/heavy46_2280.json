@@ -1,0 +1,41 @@
+{
+ "has_flag_ms_per_day_30_days": {
+  "no_extra_names": {
+   "main": 2.86,
+   "workers_sum": 12.471,
+   "calls_main": 73664,
+   "calls_workers": 417117
+  },
+  "40000_extra_names": {
+   "main": 2.753,
+   "workers_sum": 14.044,
+   "calls_main": 70374,
+   "calls_workers": 423799
+  }
+ },
+ "360_days_with_40000_extra_names_check_mode": {
+  "checks": 162045142,
+  "differences": 0,
+  "errors": 0,
+  "static_flags_without_an_id": 0,
+  "private_names": [
+   37804,
+   38248
+  ],
+  "rows": [
+   887,
+   2273
+  ],
+  "bytes": [
+   3330764,
+   3458764
+  ]
+ },
+ "threshold_crossed_in_play": {
+  "names_after_loading": 59947,
+  "crossed_on_day": 3,
+  "days": 60,
+  "checks": 31693486,
+  "differences": 0
+ }
+}

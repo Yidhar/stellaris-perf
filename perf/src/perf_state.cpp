@@ -181,6 +181,7 @@ void Service(const Settings& s, uint64_t ms) {
     if (Read(Id::LoadObserver).level != Level::Normal)
         a.add(true, "load_observer", {Id::LoadObserver});
     a.add(s.name_id_guard,"name_id_guard",{Id::NameGuard});
+    a.add(s.wide_flags != 0,"wide_flags",{Id::NameGuard,Id::VariableNames,Id::WideFlags});
     a.add(s.variable_names != 0,"variable_names",{Id::NameGuard,Id::VariableNames});
     a.add(s.galaxy_decouple,"galaxy_decouple",{Id::GalaxyHook,Id::GalaxyShader,Id::Render},galaxy);
     a.add(s.scene_thread,"scene_thread",{Id::AppUpdate,Id::SceneRate},system);
