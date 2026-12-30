@@ -59,6 +59,11 @@ had its own folder) is copied into `config\` once if `config\` has no file when 
 copy is ignored from then on. When the launcher already made `config\stellaris_perf.ini` from the defaults, copy your
 old settings over it by hand.
 
+Launchers up to 0.1.19 keep the settings file of the first install unchanged on every update, so options added later
+are missing from it (they run with their defaults) and old defaults stay. From 0.1.20 on the launcher replaces the file **once** with
+the current defaults, keeps the old one in `config\backup\`, and from then on adds new options without touching the values
+you changed. With an older launcher, use *Restore default* and *Save* on the Plugins page.
+
 If you build from this tree and keep an INI from 0.10.1 or earlier, a missing `design_batch` means `1`.
 To disable scripted weight caching, set **both** `ai_weight_cache=0` and `design_batch=0` under `[perf]`.
 
