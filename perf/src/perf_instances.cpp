@@ -138,6 +138,7 @@ int g_failures = 0;                    // in a row
 
 enum State { kUnknown, kBuilding, kReady, kRefused, kRetryThread };
 struct Program {
+    unsigned traced{};
     std::atomic<int> state{kUnknown};
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* ps = nullptr;
@@ -317,12 +318,18 @@ void EngineShaders() {
     g_context->PSSetShader((ID3D11PixelShader*)At<Address>(g_program, sdk::rt::MeshProgram_pixel), nullptr, 0);
     g_ours = false;
 }
+void BindVariant() {
+    g_context->VSSetShader(g_variant->vs, nullptr, 0);
+    scene::Rewritten(g_variant->traced, false, g_variant->vs);
+    g_context->PSSetShader(g_variant->ps, nullptr, 0);
+    g_ours = true;
+}
 void Flush(Address c) {
     if (!g_count) return;
     const int n = g_count;
     g_count = 0;
     if (n > 1 && g_stages == 3 && g_variant && g_variant->state.load(std::memory_order_acquire) == kReady) {
-        if (!g_ours) g_context->VSSetShader(g_variant->vs, nullptr, 0), g_context->PSSetShader(g_variant->ps, nullptr, 0), g_ours = true;
+        if (!g_ours) BindVariant();
         for (int i = 0; i < n; i += kInstances) {
             const int part = std::min(kInstances, n - i);
             BindItems(g_first + i, 3, part);
@@ -364,7 +371,7 @@ void DrawHook(Address c, int, int, int) {
         Flush(c);
         const bool ready = g_item_stages == 3 && g_variant && g_variant->state.load(std::memory_order_acquire) == kReady;
         if (!ready) EngineShaders();
-        else if (!g_ours) g_context->VSSetShader(g_variant->vs, nullptr, 0), g_context->PSSetShader(g_variant->ps, nullptr, 0), g_ours = true;
+        else if (!g_ours) BindVariant();
         fleet::Hulls(g_pass_index, (int)(r.tag >> 8 & 0xffff), (int)(r.tag & 0xff), g_item_stages, (uint32_t)At<int>(c, sdk::rt::Galaxy_indexCount), ready);
         g_bound = -1;   // the scene thread binds others there
         return;

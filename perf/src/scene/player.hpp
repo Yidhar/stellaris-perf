@@ -1,5 +1,6 @@
 #pragma once
 // Plays a frame that was written down (tape.hpp) on the real context, with the camera and the objects where they are to be now.
+#include "perf_gpu_trace.hpp"
 #include "fleet.hpp"
 #include "moves.hpp"
 #include "tape.hpp"
@@ -54,6 +55,8 @@ inline void Play(Tape& t, size_t from, size_t to, How how, ID3D11DeviceContext1*
         case kIndex: r->IASetIndexBuffer((ID3D11Buffer*)c.p, (DXGI_FORMAT)c.a, c.b); break;
         case kTopology: r->IASetPrimitiveTopology((D3D11_PRIMITIVE_TOPOLOGY)c.a); break;
         case kShader:
+            if (c.a && how == kFirst)
+                gpu_trace::Step(c.a == 2 ? "shader.exhaust.play" : "shader.mesh.play", 0, t.serial);
             switch (c.stage) {
             case VS: r->VSSetShader((ID3D11VertexShader*)c.p, nullptr, 0); break;
             case PS: r->PSSetShader((ID3D11PixelShader*)c.p, nullptr, 0); break;

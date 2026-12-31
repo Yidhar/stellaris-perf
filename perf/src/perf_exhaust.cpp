@@ -456,6 +456,7 @@ void DropProxies() {
 // ---- the shaders: compiled in the background, one after the other, and only once the option is on
 
 struct Program {
+    unsigned traced{};
     std::string text;
     std::vector<uint8_t> code;
     std::string why;
@@ -612,12 +613,14 @@ struct Bound {
     D3D11_PRIMITIVE_TOPOLOGY topology{};
     bool changed = false;
     explicit Bound(ID3D11DeviceContext* context) : c(context) { c->VSGetShader(&shader, nullptr, nullptr); }
-    void Set(ID3D11VertexShader* ours) {
+    void Set(ID3D11VertexShader* ours, unsigned& traced) {
         c->IAGetInputLayout(&layout), c->IAGetIndexBuffer(&index, &format, &offset), c->IAGetPrimitiveTopology(&topology);
         c->VSGetConstantBuffers(kConstants, 1, &constants), c->VSGetShaderResources(kSlot, 2, resources);
         changed = true;
         c->IASetInputLayout(nullptr), c->IASetIndexBuffer(g_index, DXGI_FORMAT_R16_UINT, 0), c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        c->VSSetShader(ours, nullptr, 0), c->VSSetConstantBuffers(kConstants, 1, &g_constants);
+        c->VSSetShader(ours, nullptr, 0);
+        scene::Rewritten(traced, true, ours);
+        c->VSSetConstantBuffers(kConstants, 1, &g_constants);
     }
     ~Bound() {
         if (changed) {
@@ -885,7 +888,7 @@ void Layer(int view, Address kind, Address renderer, unsigned layer) {
         return;
     }
     if (!Load(film)) return Fail("the graphics card gave no buffer");
-    bound.Set(p->shader);
+    bound.Set(p->shader, p->traced);
     ID3D11ShaderResourceView* const both[2] = {g_records_view, film.view};
     c->VSSetShaderResources(kSlot, 2, both);
     for (const Group& g : v.groups) {

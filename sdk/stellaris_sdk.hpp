@@ -34,6 +34,7 @@ namespace glob {
     inline constexpr uintptr_t CRandom_seed = 0x33660DC;  // CRandom_seed  score=anchor live=anchor
     inline constexpr uintptr_t CReader_GlobalVariables = 0x2ADC618;  // CReader::_GlobalVariables  score=anchor live=anchor
     inline constexpr uintptr_t CScriptedRule_TokenByIndex = 0x2A61080;  // CScriptedRule_TokenByIndex  score=anchor live=anchor
+    inline constexpr uintptr_t CSettings_pInstance = 0x3471440;  // CSettings::_pInstance  score=anchor live=anchor
     inline constexpr uintptr_t CStaticLexer_Instance = 0x384A9C0;  // CStaticLexer_Instance  score=anchor live=anchor
     inline constexpr uintptr_t CSystem_RandomCount = 0x339AF80;  // CSystem_RandomCount  score=anchor live=anchor
     inline constexpr uintptr_t CombatParticipantsPerFleet = 0x3747140;  // CombatParticipantsPerFleet  score=anchor live=anchor
@@ -1126,6 +1127,8 @@ namespace rt {
     inline constexpr std::ptrdiff_t Galaxy_instancedDispatch_fingerprint = 0xFC9EE6B2;
     inline constexpr std::ptrdiff_t Galaxy_instancedReturn_bytes = 0xC;
     inline constexpr std::ptrdiff_t Galaxy_instancedReturn_fingerprint = 0x7A0C5FDD;
+    inline constexpr std::ptrdiff_t Galaxy_lowRestoreSite_bytes = 0xC;
+    inline constexpr std::ptrdiff_t Galaxy_lowRestoreSite_fingerprint = 0x45C20414;
     inline constexpr std::ptrdiff_t Galaxy_nebulaSite_bytes = 0xC;
     inline constexpr std::ptrdiff_t Galaxy_nebulaSite_fingerprint = 0x811D9D6D;
     inline constexpr std::ptrdiff_t Galaxy_panelIp_bytes = 0x20;
@@ -4033,6 +4036,7 @@ namespace site {
     inline constexpr uintptr_t FleetSource_relation = 0xF81AC1;
     inline constexpr uintptr_t Galaxy_dustSite = 0x150F065;
     inline constexpr uintptr_t Galaxy_instancedReturn = 0x1EAAB05;
+    inline constexpr uintptr_t Galaxy_lowRestoreSite = 0x150F2C1;
     inline constexpr uintptr_t Galaxy_nebulaSite = 0x150EE5E;
     inline constexpr uintptr_t Galaxy_pinSite = 0x12577A0;
     inline constexpr uintptr_t Galaxy_regionSite = 0x1257608;
@@ -4233,6 +4237,9 @@ namespace CPersistentName {
 }
 namespace CPlanet {
     inline constexpr std::ptrdiff_t colony = 0xE0;  // tok 0x396e ref<CColony> via CColonyCarrier
+}
+namespace CSettings {
+    inline constexpr std::ptrdiff_t gfx_quality = 0x334;  // tok 0x4123 i32
 }
 namespace CShip {
     inline constexpr std::ptrdiff_t ship_design_implementation = 0x518;  // tok 0x454e persistent

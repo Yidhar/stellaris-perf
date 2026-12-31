@@ -1,3 +1,6 @@
+#include "perf_gpu_trace.hpp"
+#include "perf_gpu_watch.hpp"
+#include "perf_galaxy.hpp"
 #include "perf_scene.hpp"
 #include "perf_state.hpp"
 #include "perf_fault.hpp"
@@ -35,6 +38,7 @@ double Now() {
 namespace {
 using Address = uintptr_t;
 Address g_base = 0;
+unsigned shaderEpoch = 1;
 template <typename T> T& At(Address p, ptrdiff_t offset = 0) { return *(T*)(p + offset); }
 
 constexpr int kTapes = 3;          // one is written, one waits, one is shown
@@ -55,6 +59,7 @@ bool Short() {   // asked before a frame needs memory: in the middle of one ther
 }
 
 void Fail(const char* what, unsigned code = 0) {
+    if (retry::DeviceLost(HRESULT(code))) gpu_trace::Lost(gpu_trace::Role::Scene, what, HRESULT(code));
     if (g_failed.exchange(true)) return;
     state::systemDisplay.Fail(retry::DeviceLost(HRESULT(code)) ? "device lost" : what);
     if (code) Log("scene_thread: %s (%08X); the engine draws until the option is switched off and on again", what, code);
@@ -146,7 +151,15 @@ private:
     // tries again with every pass of the main loop, and only when the next frame is ready it has to.
     std::mutex picture;
     bool mine = false, owed = false;     // main thread: it holds `picture`; the call for the last frame is still to be made
-    void Test() { owed = false, chain->Present(0, DXGI_PRESENT_TEST), ++told_n; }
+    void Test() {
+#ifdef PERF_TEST_FAULTS
+        gpu_watch::PresentScope ignore;
+#endif
+        owed = false;
+        const HRESULT hr = chain->Present(0, DXGI_PRESENT_TEST);
+        ++told_n;
+        if (retry::DeviceLost(hr)) gpu_trace::Lost(gpu_trace::Role::Scene, "test", hr, device);
+    }
     struct Loose {   // around the main thread's waits for the scene thread, which may come from within such a hook
         Renderer& r;
         const bool had;
@@ -207,10 +220,15 @@ public:
         changed.notify_all();
     }
     void Gone() override;
+    bool firstSubmit{}, firstPlay{};
     void Submit(Tape* t) {
         Loose loose(*this);
         std::unique_lock<std::mutex> l(m);
         changed.wait(l, [&] { return ready.empty() || parked; });
+        if (firstSubmit) {
+            firstSubmit = false;
+            gpu_trace::Step("scene.first.submit", 0, t->serial);
+        }
         ready.push_back(t);
         SetEvent(wake);
     }
@@ -225,6 +243,8 @@ public:
         if (wake) CloseHandle(wake), wake = nullptr;
     }
     void Start() {
+        gpu_trace::Step("scene.start");
+        firstSubmit = firstPlay = true;
         parked = false, stop = false, broken = false;
         stalled = 0;
         shown = std::make_unique<Shown>();
@@ -240,6 +260,7 @@ public:
             SetEvent(wake);
         }
         thread.join();
+        gpu_trace::Step("scene.joined");
         Discard();
     }
 
@@ -264,6 +285,7 @@ private:
         return 1. / hz;
     }
     void Run() {
+        gpu_trace::Step("scene.worker.on");
         SetThreadDescription(GetCurrentThread(), L"stellaris_perf scene");
         HANDLE tick = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!tick) tick = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
@@ -327,6 +349,7 @@ private:
             }
             until_next(repeat ? 2 : 1);
         }
+        gpu_trace::Step("scene.worker.off");
         if (tick) CloseHandle(tick);
         std::lock_guard<std::mutex> l(m);
         parked = true;
@@ -383,10 +406,13 @@ private:
         // Keep playing incoming work (including partial frames) right through
         // End: only repeats and presentation cease on a temporary failure.
         if (!t.present || broken || g_pending || g_failed) return;
+        gpu_trace::Step("scene.present1.enter", 0, t.serial);
         const DXGI_PRESENT_PARAMETERS whole{};
         HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
                      fault::On(fault::kLatency) ? DXGI_ERROR_WAIT_TIMEOUT :
                      fault::On(fault::kTransientPresent) ? E_FAIL : chain1->Present1(t.vsync ? 1 : 0, 0, &whole);
+        gpu_trace::Step("scene.present1.exit", hr, t.serial);
+        if (retry::DeviceLost(hr)) gpu_trace::Lost(gpu_trace::Role::Scene, "Present1", hr, device);
         if (fault::On(fault::kPresent)) hr = DXGI_ERROR_DEVICE_REMOVED;
         if (hr != S_OK) {
             if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_WAS_STILL_DRAWING) {
@@ -404,6 +430,10 @@ private:
 
     // ---- playing
     void Guard(Tape& t, size_t from, size_t to, How how) {
+        if (firstPlay && from < to) {
+            firstPlay = false;
+            gpu_trace::Step("scene.first.play", 0, t.serial);
+        }
         shown->fleet.Begin();
         for (at_ = from; at_ < to; ++at_) {   // what comes after it is played all the same: it may fill a texture the engine needs later
             __try {
@@ -522,9 +552,19 @@ bool InPlace() {
 // both to a stop: the engine has its display back before DXGI sees the key.
 void Off(const char* why);
 HHOOK g_keys = nullptr;
+// Discrete input can request a change of view. In a running tick the
+// camera often changes only *inside* the next allowed RenderFrame. Do
+// not wait for the old view's idle source timer before processing it.
+bool sourceDue = false;
 LRESULT CALLBACK Keys(int code, WPARAM w, LPARAM l) {
     if (code == HC_ACTION && recording) {
         const MSG& m = *(const MSG*)l;
+        if (w == PM_REMOVE && m.hwnd == g_window &&
+            ((m.message == WM_KEYDOWN && !(m.lParam & (1u << 30))) ||
+             m.message == WM_LBUTTONDOWN || m.message == WM_LBUTTONUP)) {
+            sourceDue = true;
+            render::Forget();
+        }
         if (m.message == WM_SYSKEYDOWN && m.lParam & 1 << 29 && (m.wParam == VK_RETURN || fault::On(fault::kAltKey) && m.wParam == VK_F24) && GetCurrentThreadId() == g_recorder->owner) Off("Alt+Enter");
     }
     return CallNextHookEx(nullptr, code, w, l);
@@ -543,13 +583,20 @@ void Off(const char* why) {
     g_game = 0, g_window = nullptr, render::Forget();
     g_renderer.Submit(t);
     g_renderer.End();
+#ifdef PERF_TEST_FAULTS
+    gpu_watch::Stop();
+#endif
     g_renderer.Play(rest, 0, rest.cmds.size(), kFirst);
     g_threads->SetMultithreadProtected(g_threads_before);
     g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
+    ++shaderEpoch;
+    galaxy::AfterScene();
+    gpu_trace::Memory("scene.leave", g_renderer.device);
     Stopped();
     if (why) Log("scene_thread: the engine draws again (%s)", why);
 }
 bool Refuse(const char* what, HRESULT hr = E_NOINTERFACE) {
+    if (retry::DeviceLost(hr)) gpu_trace::Lost(gpu_trace::Role::Scene, what, hr);
     if (!retry::Permanent(hr)) return Suspend(what, hr), false;
     static bool told = false;
     if (!told) told = true, Log("scene_thread: unavailable, %s", what);
@@ -603,6 +650,7 @@ bool Attach(DXGI_SWAP_CHAIN_DESC& desc) {
         if (g_threads) g_threads->Release();
         if (g_renderer.real) g_renderer.real->Release();
         g_threads = threads, g_renderer.real = one, g_renderer.device = device;
+        gpu_trace::SetDevice(gpu_trace::Role::Scene, device);
         g_recorder->real = one;
     }
     g_renderer.chain = chain;
@@ -632,8 +680,16 @@ void On() {
         g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
         return Suspend("cannot guard Alt+Enter", hr);
     }
+    if (!galaxy::BeforeScene()) {
+        UnhookWindowsHookEx(g_keys);
+        g_keys = nullptr;
+        g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
+        return Suspend("another thread owns map capture");
+    }
+    ++shaderEpoch;
     g_chain->real = g_renderer.chain1;
     g_window = desc.OutputWindow;
+    sourceDue = false;
     g_game = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
     g_threads_before = g_threads->SetMultithreadProtected(TRUE);
     g_recorder->ReadState();
@@ -646,6 +702,9 @@ void On() {
     // failure discard only unpublished work; never use this for a live tape.
     auto cancel = [] {
         recording = false;
+#ifdef PERF_TEST_FAULTS
+        gpu_watch::Stop();
+#endif
         g_recorder->tape = nullptr;
         g_renderer.Discard();
         UnhookWindowsHookEx(g_keys);
@@ -655,9 +714,13 @@ void On() {
         g_threads->SetMultithreadProtected(g_threads_before);
         g_renderer.chain1->Release();
         g_renderer.chain1 = nullptr;
+        galaxy::AfterScene();
         Suspend("cannot allocate the scene recorder or start its thread");
     };
     if (!g_renderer.WakeReady()) return cancel();
+#ifdef PERF_TEST_FAULTS
+    gpu_watch::Start(g_renderer.real, &g_renderer.depth);
+#endif
     recording = true;
     try {
         NewTape();
@@ -668,6 +731,7 @@ void On() {
         return cancel();
     }
     At<void*>(g_slot_context) = (ID3D11DeviceContext*)g_recorder, At<void*>(g_slot_chain) = (IDXGISwapChain*)g_chain;
+    gpu_trace::Memory("scene.enter", g_renderer.device);
     if (!g_entered++) Log("scene_thread: the inside of systems is drawn on its own thread");
 }
 
@@ -687,6 +751,7 @@ HRESULT Chain::Present(UINT interval, UINT flags) {
     g_renderer.Tell(true);   // for the frame before, if it could not be done yet
     if (!recording) return S_OK;   // a hook ended it
     Tape* t = g_recorder->tape;
+    if (!(flags & DXGI_PRESENT_TEST)) sourceDue = false;
     ReadCamera(t->camera);
     t->present = !(flags & DXGI_PRESENT_TEST), t->vsync = interval != 0;
     float most = 0;
@@ -757,6 +822,20 @@ void Drain() {
     if (!g_base) return;
     g_drain = true;
     for (int i = 0; i < 300 && !g_drained; ++i) Sleep(10);
+    if (g_drained) gpu_trace::SetDevice(gpu_trace::Role::Scene, nullptr);
+}
+void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept {
+    if (last == shaderEpoch) return;
+    last = shaderEpoch;
+    const auto kind = exhaust ? 2u : 1u;
+    if (recording && GetCurrentThreadId() == g_recorder->owner && g_recorder->tape) {
+        auto& cmds = g_recorder->tape->cmds;
+        if (!cmds.empty() && cmds.back().op == kShader && cmds.back().p == shader) {
+            cmds.back().a = kind; // unused for kShader; trace the bind at actual playback
+            return;
+        }
+    }
+    gpu_trace::Step(exhaust ? "shader.exhaust.direct" : "shader.mesh.direct");
 }
 bool PlayerCamera(void* camera) {
     const Address p = PlayersCamera(), c = (Address)camera;
@@ -826,8 +905,25 @@ void FlameDraw(int view, int set, uint32_t indices) {
 void Trails() { if (Now()) g_recorder->Put(kCraftTrails); }
 }  // namespace perf::fleet
 namespace perf::scene {
+bool Leaving() noexcept {
+    // Inspect the live idler, never a saved camera from the previous game.
+    // Called by the engine thread only, while it still owns the recorder.
+    const auto idler = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
+    return !idler || idler != g_game ||
+           At<int>(idler + sdk::rt::CInGameIdler_camera, sdk::rt::SceneCamera_system) == -1;
+}
+// The first message can be removed *inside* the frame which is to
+// process it. Wake on the existing input timestamp, not a second pump.
+// The 600 ms moving window absorbs subsequent samples of the same input.
+static constexpr bool WakeOnInput(int hz, ULONGLONG now, ULONGLONG movingUntil, DWORD age) noexcept {
+    return hz < kMovingHz && now >= movingUntil && age < 100; // at most one idle 10 Hz period
+}
+static_assert(WakeOnInput(10, 600, 600, 0) && WakeOnInput(20, 600, 0, 99));
+static_assert(!WakeOnInput(10, 600, 601, 0) && !WakeOnInput(10, 600, 0, 100));
+static_assert(!WakeOnInput(kMovingHz, 600, 0, 0) && !WakeOnInput(60, 600, 0, 0));
+
 int EffectiveRate(int native) noexcept {
-    if (!recording.load(std::memory_order_relaxed)) return native;
+    if (!recording.load(std::memory_order_relaxed) || sourceDue || Leaving()) return native;
     const int hz = g_hz.load(std::memory_order_relaxed);
     const ULONGLONG t = GetTickCount64();
     static ULONGLONG asked = 0;
@@ -836,8 +932,17 @@ int EffectiveRate(int native) noexcept {
         DWORD pid = 0;
         LASTINPUTINFO last{sizeof last};
         const HWND w = GetForegroundWindow();
-        if (w && GetWindowThreadProcessId(w, &pid) && pid == GetCurrentProcessId() && GetLastInputInfo(&last) && (DWORD)t - last.dwTime < kMovingMs)
-            g_moving_until = std::max(g_moving_until, t + kMovingMs - ((DWORD)t - last.dwTime));
+        if (w && GetWindowThreadProcessId(w, &pid) && pid == GetCurrentProcessId() && GetLastInputInfo(&last)) {
+            const DWORD age = DWORD(t) - last.dwTime;
+            if (age < kMovingMs) {
+                const bool wake = WakeOnInput(hz, t, g_moving_until, age);
+                g_moving_until = std::max(g_moving_until, t + kMovingMs - age);
+                if (wake) {
+                    sourceDue = true;  // through the next real Present, including the second rate check
+                    return native;
+                }
+            }
+        }
     }
     return t < g_moving_until ? std::max(hz, kMovingHz) : hz;
 }

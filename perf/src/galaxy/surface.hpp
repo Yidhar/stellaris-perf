@@ -1,5 +1,6 @@
 #pragma once
 
+#include "perf_gpu_trace.hpp"
 #include "shared.hpp"
 #include "perf_retry.hpp"
 #include "perf_fault.hpp"
@@ -46,8 +47,10 @@ class Surface {
     }
 
     bool failure(const char* where, HRESULT hr) {
-        transient = !retry::Permanent(hr) && hr != E_UNEXPECTED &&
-                    (!dev || SUCCEEDED(dev->GetDeviceRemovedReason()));
+        const auto removed = dev ? dev->GetDeviceRemovedReason() : S_OK;
+        if (retry::DeviceLost(hr) || FAILED(removed))
+            gpu_trace::Lost(gpu_trace::Role::Display, where, hr, dev.Get());
+        transient = !retry::Permanent(hr) && hr != E_UNEXPECTED && SUCCEEDED(removed);
         std::snprintf(error, sizeof(error), "display: %s (0x%08lX)", where, static_cast<unsigned long>(hr));
         return false;
     }
@@ -107,6 +110,10 @@ class Surface {
         if (timer) CloseHandle(timer);
         swap.Reset();
         ctx.Reset();
+        if (dev) {
+            gpu_trace::Step("display.destroy");
+            gpu_trace::SetDevice(gpu_trace::Role::Display, nullptr);
+        }
         dev.Reset();
         if (com) CoUninitialize();
     }
@@ -175,9 +182,13 @@ class Surface {
         }
         if (!adapter) return failure("exact hardware LUID not found", DXGI_ERROR_NOT_FOUND);
         D3D_FEATURE_LEVEL want[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0}, got{};
+        gpu_trace::Step("display.create");
         hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                want, 2, D3D11_SDK_VERSION, &dev, &got, &ctx);
+        gpu_trace::Step("display.device", hr);
         if (FAILED(hr)) return failure("secondary D3D11 device", hr);
+        gpu_trace::SetDevice(gpu_trace::Role::Display, dev.Get());
+        gpu_trace::Progress(3, 0, 0);
         ComPtr<IDXGIDevice> dx;
         if (FAILED(hr = dev.As(&dx))) return failure("IDXGIDevice", hr);
         hr = DCompositionCreateDevice(dx.Get(), IID_PPV_ARGS(&dcomp));
@@ -260,8 +271,10 @@ class Surface {
     }
 
     HRESULT present() {
+        gpu_trace::Step("display.present1.enter");
         HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
                      fault::On(fault::kTransientPresent) ? E_FAIL : SubmitDisplay(swap.Get());
+        gpu_trace::Step("display.present1.exit", hr);
         if (hr == S_OK)
             submitted = true;
         else if (hr != DXGI_ERROR_WAS_STILL_DRAWING && hr != DXGI_STATUS_OCCLUDED)
@@ -279,6 +292,7 @@ class Surface {
             dcomp->Commit();
             return failure("DComp root commit", hr);
         }
+        gpu_trace::Step(on ? "display.show" : "display.hide");
         visible = on;
         if (!on) {
             submitted = false;

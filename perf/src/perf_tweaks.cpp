@@ -1,3 +1,4 @@
+#include "perf_gpu_trace.hpp"
 #include "perf_opinion_prefix.hpp"
 #include "perf_state.hpp"
 #include "perf_sim_prefetch.hpp"
@@ -90,13 +91,14 @@ void Log(const char* fmt, ...) {
     }
     SYSTEMTIME t;
     GetLocalTime(&t);
-    fprintf(g_log, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+    fprintf(g_log, "[%02d:%02d:%02d.%03d] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     va_list ap;
     va_start(ap, fmt);
     vfprintf(g_log, fmt, ap);
     va_end(ap);
     fputc('\n', g_log);
     fflush(g_log);
+    gpu_trace::SetLog(g_log);
 }
 
 namespace {

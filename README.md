@@ -573,6 +573,8 @@ installed and logs why.
   Requires windowed or borderless DX11 and DirectComposition. System views, exclusive fullscreen,
   unsupported layouts or devices and insufficient memory use native rendering. Compatibility
   with overlays (Steam's included) is not guaranteed: what they draw may stay hidden behind the interpolated map.
+  The video memory is given back 3 seconds after you leave the map, or 8 seconds if at least 1 GiB is spare, so that a
+  short look into a system does not set everything up again. When the map cannot be interpolated, the log says why.
 - **The inside of a system on its own thread** (`scene_thread`, on by default). While a star system is in view, the game's
   main thread no longer draws: its Direct3D calls are written down, and a thread of the plugin plays them at the
   display's rate, with the camera, ships, turrets, strike crafts, their trails and flames moved on between the last two
@@ -605,6 +607,8 @@ installed and logs why.
   An overlay or recorder sees the pictures only if it hooks `Present1`, too: that is what the plugin's thread shows them with.
   Exclusive fullscreen is left to the game. On the galaxy map the module is not in place at all: `galaxy_decouple`
   has the map, `scene_thread` the systems, and each gives the device back before the other takes over.
+  If the graphics device is lost, the log gets the plugin's last 512 graphics steps with their times (`gpu_trace`), the
+  last known video memory use and the driver version: please attach it to a report.
 - **No repeated updates while paused** (`scene_pause_idle`, on by default, only with `scene_thread`). The main loop runs far
   more often than frames are handed over, and used to bring every ship, entity and particle up to date each time. While
   the game is paused, a pass without a frame leaves that to the next one, which makes up for the time. While it runs

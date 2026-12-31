@@ -95,7 +95,7 @@ bool NeededDetour(const void* idler, double margin) {
         const int due = game == g_due_game ? g_due : -1;
         g_due_idler = idler, g_due_game = game, g_due_margin = margin;
         g_due = -1;
-        if (due >= 0) return due != 0;
+        if (due >= 0 && !scene::Leaving()) return due != 0;
     }
     const bool answer = Ask(idler, margin);
     if (diagnose) {
@@ -181,8 +181,10 @@ void RenderDetour(void* a, void* b, void* c, void* d) {
     }
     if (scene::Recording()) {   // the scene thread shows the pictures between: none beyond what it asks for, whoever wants one
         const int source = scene::EffectiveRate(0);
-        if (fps <= 0 || source < fps) fps = source;
-        between = true;
+        if (source > 0) {
+            if (fps <= 0 || source < fps) fps = source;
+            between = true;
+        }
     }
     if (fps > 0 && (g_in_tick.load(std::memory_order_relaxed) > 0 || between)) {
         // the engine's own timer stays "due" while frames are dropped, so this is asked at every check: rdtsc, not QPC
@@ -240,6 +242,12 @@ bool Install(uintptr_t base) {
 // trail's next point, or play the animation that the next shot replaces: left out, some of those would be gone.
 bool Spare() {
     if (!scene::Recording() || !scene::PauseIdle() || !view::Waits() || g_inside_frame) return false;
+    // In particular, do not skip the OnAppUpdate which returns the context.
+    // A cached negative refresh decision belongs to the old camera.
+    if (scene::Leaving()) {
+        Forget();
+        return false;
+    }
     const void* idler = Game();
     if (idler != g_due_game) Forget();   // a save was loaded
     if (!idler || !g_due_idler || !(Read<uint32_t>(idler, sdk::rt::CInGameIdler_paused) & 0xFF)) return false;

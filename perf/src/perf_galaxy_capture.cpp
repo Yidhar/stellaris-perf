@@ -1,3 +1,6 @@
+#include "perf_gpu_trace.hpp"
+#include "perf_gpu_handoff.hpp"
+#include "perf_fault.hpp"
 #include "perf_galaxy.hpp"
 #include "perf_tweaks.hpp"
 #include "perf_scene.hpp"
@@ -5,6 +8,7 @@
 #include "perf_state.hpp"
 #include <system_error>
 #include "galaxy/capture.hpp"
+#include "galaxy/world.hpp"
 #include "galaxy/pins.hpp"
 #include "galaxy/engine.hpp"
 #include "galaxy/pose.hpp"
@@ -41,6 +45,7 @@ enum Reason : int {
 };
 Address image;
 std::atomic<DWORD> owner{};
+ContextGate gate;
 std::atomic<bool> live{};
 thread_local bool observing = false;
 
@@ -91,7 +96,9 @@ struct Entry {
     U generation;
 };
 
+WorldHistory history;
 struct Scene {
+    WorldIssue issue{};
     Address manager{};
     float matrix[16]{};
     double clock{}, cameraAt{};
@@ -140,6 +147,8 @@ struct Capture {
     }
     int priorReason = -1;
     unsigned deviceRejects{};
+    RejectRun misses;
+    WorldKey key{};
     bool sawVisible{};
     ULONGLONG parkedUntil{};
     double lastPoll = 0.;
@@ -151,6 +160,7 @@ struct Capture {
     }
     void abort() {
         if (writing >= 0) {
+            gpu_trace::Step("capture.abort", 0, writing);
             gpu->Reset();
             shared.slots[writing].state.store(0, std::memory_order_release);
             writing = -1;
@@ -159,13 +169,14 @@ struct Capture {
     void retire() {
         invalidate();
         shared.rate = 0;
+        if (gpu && !shared.stop) gpu_trace::Memory("release.before", gpu->DeviceForTrace());
         shared.stop = true;
         abort();
     }
     void report(Reading& r) {
         if (r.reason) {
             ++shared.failures;
-            if (r.reason != priorReason)
+            if (r.reason != priorReason && r.reason != WorldFailed)
                 Log("galaxy: native fallback reason=%d groups=%d hud=%d pins=%u", r.reason, r.groups, r.hud,
                     scene.pins);
         }
@@ -174,7 +185,7 @@ struct Capture {
             ReportMain(r);
     }
     void poll() {
-        if (!pending || shared.stop || shared.fatal)
+        if (!gate.Available() || !pending || shared.stop || shared.fatal)
             return;
         double t = now();
         if (t - lastPoll < .5)
@@ -204,6 +215,8 @@ struct Capture {
                         invalidate();
                     }
                 }
+                gpu_trace::Step(!current ? "capture.revoked" : rc ? "capture.gpu.reject" : "capture.ready",
+                                rc, slot.serial);
                 r.reason = rc;
                 report(r);
             }
@@ -367,9 +380,11 @@ struct Capture {
 
     void draw(Address self, Address caller, const Draw& d) {
         auto& s = scene;
-        if (s.bad || writing < 0)
+        if (!gate.Available() || s.bad || writing < 0)
             return;
-        if (!gpu->Matches(scene::Real(Read<void*>(self, engine::contextAt)))) {
+        auto* raw = Read<void*>(self, engine::contextAt);
+        // A recorder is never a producer, even if it wraps the same context.
+        if (!gpu->Matches(fault::On(fault::kOldCapture) ? scene::Real(raw) : raw)) {
             s.bad |= Device;
             return;
         }
@@ -392,13 +407,16 @@ struct Capture {
             else if (caller == sdk::site::Galaxy_pinSite) {
                 ++s.pins;
                 return;
-            } else if (caller == sdk::site::Galaxy_restoreSite)
+            } else if (caller == sdk::site::Galaxy_lowRestoreSite)
+                pass = Pass::LowRestore;
+            else if (caller == sdk::site::Galaxy_restoreSite)
                 pass = Pass::Restore;
             if (pass == Pass::Other)
                 return;
             if (pass == Pass::Sky)
                 s.sky = true;
-            if (!gpu->World(writing, pass, d, chain)) {
+            if (!gpu->World(writing, pass, d, chain, s.issue)) {
+                gpu_trace::Step("capture.world.reject", s.issue.hr, s.issue.key());
                 s.bad |= WorldFailed;
                 return;
             }
@@ -465,6 +483,7 @@ struct Capture {
             s.bad |= UnsafeUi;
     }
     void begin() {
+        if (!gate.Available()) return;
         poll();
         if (!shared.ready || shared.fatal || shared.stop)
             return;
@@ -488,12 +507,13 @@ struct Capture {
         }
         scene = {};
         scene.wait = wait;
+        gpu_trace::Step("capture.begin", 0, writing);
         if (!gpu->Begin(writing))
             scene.bad |= Device;
     }
     static uint64_t serial;
     void seal() {
-        if (writing < 0)
+        if (!gate.Available() || writing < 0)
             return;
         auto& s = scene;
         auto& slot = shared.slots[writing];
@@ -527,9 +547,24 @@ struct Capture {
         auto& row = readings[writing];
         row = {end,   s.work + end - t,    s.wait + end - t, serial, shared.rate,
                s.bad, int(shared.visible), s.groups,         s.hud};
+        gpu_trace::Step(s.bad ? "capture.reject" : "capture.sealed", s.bad, serial);
         gpu->Reset();
         // A rejected graph is a per-frame fallback, not proof of device
         // removal. Persistent capture failures need a fresh producer.
+        const auto& w = s.issue;
+        if (w.miss != Miss::None && history.first(w)) {
+            const auto& d = w.desc;
+            Log("galaxy: world reject reason=2 pass=%s cause=%s hr=%08lX detail=%d "
+                "target=%ux%u format=%u mips=%u array=%u samples=%u/%u expected=%dx%d graphics=%d",
+                w.stage(), w.cause(), static_cast<unsigned long>(w.hr), w.detail, d.Width, d.Height,
+                unsigned(d.Format), d.MipLevels, d.ArraySize, d.SampleDesc.Count, d.SampleDesc.Quality,
+                W, H, key.graphics);
+        }
+        if (misses.record(w.miss == Miss::None ? 0 : w.key()) && !shared.fatal) {
+            history.failed = key;
+            history.cooling = true;
+            shared.fail("repeated world rejection", true);
+        }
         if (!(s.bad & Device)) deviceRejects = 0;
         else if (++deviceRejects >= 4 && !shared.fatal) shared.fail("repeated capture rejection", true);
         if (s.bad) {
@@ -570,10 +605,32 @@ void Native(const char* reason) {
         lastNative = reason;
     }
 }
-constexpr ULONGLONG ParkMs = 3000;
+constexpr ULONGLONG ParkMs = 3000, ExtraParkMs = 5000;
 constexpr ULONGLONG TransitionMs = 1000;
 ULONGLONG nativeUntil{};
 bool away{};
+
+// Invalidate the consumer epoch but retain all sealed slots. Their GPU
+// events must be collected on the next map, never while the scene plays.
+// abort() drops references to an unpublished slot; it issues no GPU work.
+void park(Capture& c, ULONGLONG tick) noexcept {
+    if (c.parkedUntil) return;
+    recovery.Interrupt();
+    c.parkedUntil = tick + ParkMs;
+    c.shared.valid = false;
+    c.shared.rate = 0;
+    ++c.shared.epoch;
+    c.sawVisible = false;
+    c.abort();
+}
+
+// Beyond three seconds keep only a working pool with ample headroom.
+// The adapter is polled at its normal cadence, never the parked context.
+bool expired(Capture& c, ULONGLONG tick) {
+    if (!c.gpu->WithinBudget()) return true;
+    if (tick < c.parkedUntil) return false;
+    return !c.shared.shown.load() || !c.gpu->SpareBudget() || tick - c.parkedUntil >= ExtraParkMs;
+}
 
 struct Source {
     IDXGISwapChain* chain;
@@ -589,6 +646,12 @@ Source inspect(Address renderer) {
 bool same(const Capture& c, const Source& s) {
     return s.count == 1 && s.game && s.idler && c.chain == s.chain && c.game == s.game && c.idler == s.idler &&
            c.revision == Revision() && !c.shared.recreate && !c.shared.fatal && Requested();
+}
+WorldKey identify(const Source& s, const DXGI_SWAP_CHAIN_DESC& d) {
+    const auto settings = Read<Address>(image, sdk::glob::CSettings_pInstance);
+    return {s.game, s.idler, Address(s.chain), d.BufferDesc.Width, d.BufferDesc.Height, UINT(d.BufferDesc.Format),
+            d.SampleDesc.Count, d.SampleDesc.Quality,
+            settings ? Read<int>(settings, sdk::ent::CSettings::gfx_quality) : -1};
 }
 void schedule(const char* cause, bool transient) {
     if (latched) return;
@@ -630,9 +693,12 @@ void stop() {
     if (!sh.fatal || sh.count.load())
         Log("galaxy: stopped displays=%d rejected=%d no_slot=%d busy=%d", sh.count.load(), sh.failures.load(),
             sh.miss.load(), sh.busy.load());
+    // Hold only the device across teardown, not the chain or any of the pool textures.
+    ComPtr<ID3D11Device> device = instance->gpu ? instance->gpu->DeviceForTrace() : nullptr;
     pins::Release();
     delete instance;
     instance = nullptr;
+    gpu_trace::Memory("release.after", device.Get());
     live = false;
 }
 void failure(const char* reason, bool transient) {
@@ -643,7 +709,7 @@ void failure(const char* reason, bool transient) {
     }
     stop();
 }
-void startup(const Source& s, HWND window) {
+void startup(const Source& s, const DXGI_SWAP_CHAIN_DESC& desc) {
     live = true;
     instance = new Capture;
     auto& c = *instance;
@@ -651,7 +717,8 @@ void startup(const Source& s, HWND window) {
     c.game = s.game;
     c.idler = s.idler;
     c.revision = Revision();
-    c.shared.window = window;
+    c.shared.window = desc.OutputWindow;
+    c.key = identify(s, desc);
     c.shared.rate = RequestedRate();
     c.shared.profile = Profiling();
     c.work.reserve(MaxObjects + 2);
@@ -674,6 +741,7 @@ void afterPresent(Address renderer, bool ok) {
     markedMap = false;
     if (seenRevision != Revision()) {
         seenRevision = Revision();
+        history.cooling = false;
         lastNative = nullptr;
         away = false;
         nativeUntil = 0;
@@ -691,6 +759,25 @@ void afterPresent(Address renderer, bool ok) {
             Log("galaxy: stopped (native)");
         wasRequested = false;
         stop();
+        return;
+    }
+    if (!ok) {
+        auto* chain = inspect(renderer).chain;
+        ComPtr<ID3D11Device> device;
+        if (chain && SUCCEEDED(chain->GetDevice(IID_PPV_ARGS(&device)))) {
+            const auto code = device->GetDeviceRemovedReason();
+            if (FAILED(code))
+                gpu_trace::Lost(gpu_trace::Role::Capture, "native present", code, device.Get());
+        }
+    }
+    if (!gate.Available()) {
+        observing = false;
+        Native("system");
+        // Even on standby retire a stale or over-budget display. inspect()
+        // compares identities only; WithinBudget uses the DXGI adapter.
+        if (instance && (instance->shared.stop || !same(*instance, inspect(renderer)) ||
+                         expired(*instance, GetTickCount64())))
+            stop();
         return;
     }
     observing = true;
@@ -732,6 +819,13 @@ void afterPresent(Address renderer, bool ok) {
             stop();
         }
         return;
+    }
+    if (!instance && history.cooling && history.changed(identify(s, desc))) {
+        // A timer for a rejected pass does not apply to a different world.
+        recovery.Reset();
+        visibility.Reset();
+        state::galaxyDisplay.Reset();
+        stableFrames = restartCount = 0;
     }
     const HRESULT status = instance ? (retry::Hidden(desc.OutputWindow) ? DXGI_STATUS_OCCLUDED : S_OK) :
         visibility.Check(recovery, GetTickCount64(), desc.OutputWindow, s.chain);
@@ -791,21 +885,11 @@ void afterPresent(Address renderer, bool ok) {
         stableFrames = 0;
         auto& c = *instance;
         const auto tick = GetTickCount64();
-        if (!c.parkedUntil) {
-            recovery.Interrupt();
-            c.parkedUntil = tick + ParkMs;
-            c.shared.valid = false;
-            c.shared.rate = 0;
-            ++c.shared.epoch;
-            c.sawVisible = false;
-            c.abort();
-        }
+        park(c, tick);
         // Even in standby, drain revoked GPU events and check pressure.
         // Input identities and slot data from this epoch are never reused.
         c.poll();
-        if (!c.gpu->WithinBudget() || c.shared.fatal)
-            stop();
-        else if (tick >= c.parkedUntil)
+        if (c.shared.fatal || expired(c, tick))
             stop();
         return;
     }
@@ -834,7 +918,8 @@ void afterPresent(Address renderer, bool ok) {
         W = int(d.Width);
         H = int(d.Height);
         visibility.Starting(GetTickCount64());
-        startup(s, desc.OutputWindow);
+        history.cooling = false;
+        startup(s, desc);
         return;
     }
     auto& c = *instance;
@@ -842,6 +927,7 @@ void afterPresent(Address renderer, bool ok) {
     c.parkedUntil = 0;
     const bool showing = sh.visible && sh.valid;
     if (showing) {
+        history.cooling = false;
         lastNative = nullptr;
         if (visibility.First() || recovery.Delay()) {
             const auto tick = GetTickCount64();
@@ -864,6 +950,23 @@ void afterPresent(Address renderer, bool ok) {
 }
 } // namespace
 
+bool BeforeScene() noexcept {
+    if (fault::On(fault::kOldCapture)) return true;
+    return gate.Take(owner.load(), GetCurrentThreadId(), [] {
+        markedMap = observing = false;
+        if (instance) {
+            stableFrames = 0;
+            away = true;
+            park(*instance, GetTickCount64());
+        }
+        gpu_trace::Step("capture.yield");
+    });
+}
+void AfterScene() noexcept {
+    gpu_trace::Step("capture.return");
+    gate.Return();
+}
+
 void CaptureStart(Address base) noexcept {
     image = base;
     owner = 0;
@@ -872,7 +975,7 @@ void CaptureStart(Address base) noexcept {
     cameraClock = 0;
 }
 bool IsOwner() noexcept {
-    return observing && Requested() && owner.load(std::memory_order_relaxed) == GetCurrentThreadId();
+    return observing && gate.Available() && Requested() && owner.load(std::memory_order_relaxed) == GetCurrentThreadId();
 }
 bool Drained() noexcept {
     return !live.load(std::memory_order_acquire);
@@ -885,7 +988,7 @@ void SourcePresent(Address renderer) noexcept {
     if (owner.load() != me)
         return;
     observing = false;
-    if (!instance)
+    if (!gate.Available() || !instance)
         return;
     try {
         if (!same(*instance, inspect(renderer)))
@@ -912,7 +1015,7 @@ void SourceReturned(Address renderer, bool ok) noexcept {
 bool pins::Accept(void* context) {
     if (!instance || instance->writing < 0 || !instance->sawVisible) return false;
     // A scene recorder must not be bypassed, even on a transition frame.
-    if (scene::Recording() || scene::Real(context) != context ||
+    if (!gate.Available() || scene::Recording() || scene::Real(context) != context ||
         !instance->shared.valid || !instance->shared.visible || instance->shared.stop || instance->shared.fatal ||
         instance->revision != Revision() ||
         instance->game != Read<Address>(image, sdk::glob::g_CurrentGameState) ||
@@ -958,6 +1061,7 @@ static void DrawChecked(Capture* c, Address self, Address pc, const Draw& draw) 
     }
 }
 void CaptureDraw(Address self, Address pc, const Draw& d) noexcept {
+    if (!gate.Available()) return;
     if (pc == sdk::site::Galaxy_pinSite)
         markedMap = true;
     if (!instance || instance->writing < 0)
@@ -979,6 +1083,10 @@ int PollAndGetRate(int native) noexcept {
     if (!IsOwner() || !instance)
         return native;
     auto& c = *instance;
+    const auto idler = Read<Address>(image, sdk::glob::g_CurrentInGameIdler);
+    if (!idler || idler != c.idler ||
+        Read<int>(idler + sdk::rt::CInGameIdler_camera, sdk::rt::SceneCamera_system) != -1)
+        return native;
     c.poll();
     return c.shared.valid && c.shared.visible && !c.shared.stop && !c.shared.fatal &&
                    GetTickCount64() >= nativeUntil

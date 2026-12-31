@@ -31,6 +31,7 @@ enum Kind {
     kOccluded = 2097152, // 90 seconds of DXGI_STATUS_OCCLUDED
     kMockFocus = 4194304,// test-only background/foreground transition
     kFront = 8388608,
+    kOldCapture = 16777216, // reproduce the unguarded context handoff (tests only)
     kAltKey = 8192,    // Alt+F24 counts as Alt+Enter, which would really switch the display
 };
 #ifdef PERF_TEST_FAULTS

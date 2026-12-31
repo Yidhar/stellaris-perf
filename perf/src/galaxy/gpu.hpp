@@ -15,6 +15,7 @@ enum class Pass {
     Text,
     Pin,
     Restore,
+    LowRestore,
     Other
 };
 enum class DrawKind {
@@ -30,14 +31,17 @@ struct Draw {
 
 // Producer-side device resources. The caller owns all slot state transitions
 // and invokes these methods only from the game's rendering thread.
+struct WorldIssue;
 struct Gpu {
     static std::unique_ptr<Gpu> Create(Shared&, IDXGISwapChain* chain);
     virtual ~Gpu() = default;
 
+    virtual ID3D11Device* DeviceForTrace() const noexcept = 0; // borrowed, no context
     virtual bool Matches(void* context) const = 0;
     virtual bool WithinBudget() = 0;
+    virtual bool SpareBudget() const = 0;
     virtual bool Begin(int slot) = 0;
-    virtual bool World(int slot, Pass pass, const Draw& draw, IDXGISwapChain* chain) = 0;
+    virtual bool World(int slot, Pass pass, const Draw& draw, IDXGISwapChain* chain, WorldIssue& issue) = 0;
     virtual bool OnBackBuffer() = 0;
     virtual bool Prefix(int slot) = 0;
     virtual bool Flush(int slot, UINT first, UINT n) = 0;

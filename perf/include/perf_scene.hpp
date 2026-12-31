@@ -17,6 +17,8 @@
 // (foreign context access, playback exceptions, persistent readback) still require an explicit off/on cycle.
 namespace perf::scene {
 void Configure(uintptr_t base, bool on, bool pause_idle, int hz);
+// Mark the first bind of each rewritten program per context handoff.
+void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept;
 void OnAppUpdate();                 // the game's thread, no picture being drawn
 void Drain();
 void* Real(void* p);                // the engine's own context or swap chain behind ours; any other pointer as it is
@@ -32,6 +34,8 @@ void Strip(void* data, uint64_t key, int start, int n);                 // a tra
 void Used(void* data, size_t bytes);                                    // only so much of it was written
 bool PlayerCamera(void* camera);    // it looks as the player does
 uint64_t Frame();                   // the number of the frame being recorded; 0 = none is
+// During a handoff the old scene's timer must not delay the next view.
+bool Leaving() noexcept;
 int EffectiveRate(int native) noexcept;
 std::string Stats();
 }  // namespace perf::scene

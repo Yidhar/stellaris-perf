@@ -45,6 +45,8 @@ inline constexpr Signature signatures[] = {
      sdk::rt::Galaxy_instancedDispatch_fingerprint, false},
     {"updateSite", sdk::site::Galaxy_updateSite, sdk::rt::Galaxy_updateSite_bytes,
      sdk::rt::Galaxy_updateSite_fingerprint, true},
+    {"lowRestoreSite", sdk::site::Galaxy_lowRestoreSite, sdk::rt::Galaxy_lowRestoreSite_bytes,
+     sdk::rt::Galaxy_lowRestoreSite_fingerprint, true},
     {"skySite", sdk::site::Galaxy_skySite, sdk::rt::Galaxy_skySite_bytes, sdk::rt::Galaxy_skySite_fingerprint, true},
     {"restoreSite", sdk::site::Galaxy_restoreSite, sdk::rt::Galaxy_restoreSite_bytes,
      sdk::rt::Galaxy_restoreSite_fingerprint, true},

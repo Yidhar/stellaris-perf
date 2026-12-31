@@ -63,6 +63,8 @@ add_library(stellaris_perf SHARED
     perf/src/perf_writer.cpp
     perf/src/perf_render.cpp
     perf/src/perf_scene.cpp
+    perf/src/perf_gpu_trace.cpp
+    perf/src/perf_gpu_watch.cpp
     perf/src/perf_galaxy.cpp
     perf/src/perf_galaxy_pins.cpp
     perf/src/galaxy_pins.asm
@@ -230,7 +232,7 @@ target_link_libraries(exhaust_test PRIVATE d3d11 d3dcompiler)
 
 # scene_test.exe: frames written down and played again against the same calls made at once, on the software renderer; objects
 # and the camera between two frames (no game needed)
-add_executable(scene_test tests/scene_test.cpp perf/src/perf_pool.cpp)
+add_executable(scene_test tests/scene_test.cpp perf/src/perf_pool.cpp perf/src/perf_gpu_trace.cpp)
 target_include_directories(scene_test PRIVATE perf/include)
 target_link_libraries(scene_test PRIVATE d3d11 d3dcompiler)
 
@@ -257,17 +259,27 @@ add_executable(name_id_test tests/name_id_test.cpp perf/src/perf_flag_bridge.asm
 target_include_directories(name_id_test PRIVATE perf/include perf/src sdk "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(name_id_test PRIVATE minhook)
 
+add_executable(gpu_trace_test tests/gpu_trace_test.cpp perf/src/perf_gpu_trace.cpp)
+target_link_libraries(gpu_trace_test PRIVATE d3d11)
+add_executable(constant_ranges_test tests/constant_ranges_test.cpp)
+target_include_directories(constant_ranges_test PRIVATE sdk)
+target_link_libraries(constant_ranges_test PRIVATE minhook d3dcompiler)
+target_compile_definitions(constant_ranges_test PRIVATE PERF_VERSION="${PERF_VERSION}")
+
+add_executable(galaxy_world_test tests/galaxy_world_test.cpp)
+add_executable(gpu_handoff_test tests/gpu_handoff_test.cpp)
+
 add_executable(state_test tests/state_test.cpp perf/src/perf_state.cpp)
 add_executable(galaxy_retry_test tests/galaxy_retry_test.cpp)
 add_executable(mesh_retry_test tests/mesh_retry_test.cpp)
 add_executable(exhaust_retry_test tests/exhaust_retry_test.cpp)
-foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test)
+foreach(target constant_ranges_test galaxy_world_test gpu_handoff_test gpu_trace_test state_test galaxy_retry_test mesh_retry_test exhaust_retry_test)
     target_include_directories(${target} PRIVATE perf/include perf/src)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endforeach()
 target_link_libraries(galaxy_retry_test PRIVATE d3dcompiler)
 
-foreach(target state_test galaxy_retry_test mesh_retry_test exhaust_retry_test stellaris_perf stellaris_bench wide_flag_test name_id_test tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
+foreach(target constant_ranges_test galaxy_world_test gpu_handoff_test gpu_trace_test state_test galaxy_retry_test mesh_retry_test exhaust_retry_test stellaris_perf stellaris_bench wide_flag_test name_id_test tooltip_test design_test available_test gateway_test bulk_test craft_test shader_test pool_test boids_test short_list_test exhaust_test scene_test)
     target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     if (MSVC)
         target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)

@@ -1,4 +1,5 @@
-#include "galaxy/gpu.hpp"
+#include "perf_gpu_trace.hpp"
+#include "galaxy/world.hpp"
 #include "galaxy/shaders.hpp"
 #include "perf_retry.hpp"
 #include "perf_fault.hpp"
@@ -224,6 +225,7 @@ class Producer final : public Gpu {
     Target top, sheet, transmission;
     Resolve scratch, linear;
     Slot ring[Ring];
+    uint64_t submitted{}, completeThrough{}, tag[Ring]{};
     ComPtr<ID3D11ComputeShader> sparse, compress;
     ComPtr<Buf> counters, params;
     ComPtr<Uav> counts;
@@ -231,7 +233,8 @@ class Producer final : public Gpu {
     ComPtr<ID3D11RasterizerState> cacheRaster, scissorRaster;
     D3D11_RASTERIZER_DESC rasterDesc{};
     // All chain/RT references below are released by Reset before returning to the game.
-    ComPtr<Tex> scene, back;
+    ComPtr<Tex> scene, back, low;
+    bool restoredLow{};
     ComPtr<Rtv> backView;
     Output bound;
     int current = -1, mode = -1;
@@ -239,10 +242,13 @@ class Producer final : public Gpu {
     UINT required = Initial, packed{}, wideMask{};
     uint64_t budget{};
     ULONGLONG nextBudgetCheck{};
+    bool spareBudget{};
     bool fatal(const char* cause, bool transient = true) {
-        if (dev && FAILED(dev->GetDeviceRemovedReason()))
+        const auto hr = dev ? dev->GetDeviceRemovedReason() : S_OK;
+        if (FAILED(hr)) {
+            gpu_trace::Lost(gpu_trace::Role::Capture, cause, hr, dev.Get());
             shared.fail("producer device lost", false);
-        else
+        } else
             shared.fail(cause, transient);
         return false;
     }
@@ -387,10 +393,15 @@ class Producer final : public Gpu {
 
   public:
     explicit Producer(Shared& pool) : shared(pool) {}
+    ~Producer() override {
+        if (dev) gpu_trace::SetDevice(gpu_trace::Role::Capture, nullptr);
+    }
     bool init(IDXGISwapChain* chain) {
         if (!chain) return false;
         auto hr = chain->GetDevice(IID_PPV_ARGS(&dev));
         if (FAILED(hr)) return fatal("galaxy source device", !retry::Permanent(hr));
+        gpu_trace::SetDevice(gpu_trace::Role::Capture, dev.Get());
+        gpu_trace::Progress(0, 0, 0);
         dev->GetImmediateContext(&ctx);
         if (!ctx) return false;
         ComPtr<Tex> bb;
@@ -419,10 +430,16 @@ class Producer final : public Gpu {
         budget = std::min<uint64_t>(q.Budget - q.CurrentUsage - 96 * MiB, cap);
         nextBudgetCheck = GetTickCount64() + 2000;
         if (!fits(Initial, 0)) return fatal("galaxy initial VRAM budget");
+        gpu_trace::Budget("pool.before", q.CurrentUsage, q.Budget);
         if (!initStages()) return fatal("galaxy capture resources");
+        gpu_trace::Memory("pool.after", dev.Get());
+        // Until the first live budget check, allow for the entire pool cap.
+        spareBudget = q.Budget - q.CurrentUsage >= cap + 1024 * MiB;
         return true;
     }
+    ID3D11Device* DeviceForTrace() const noexcept override { return dev.Get(); }
     bool Matches(void* context) const override { return context == ctx.Get(); }
+    bool SpareBudget() const override { return spareBudget; }
     bool WithinBudget() override {
         if (perf::fault::On(perf::fault::kPressure)) return fatal("galaxy local VRAM pressure");
         // Global adapter pressure can change after loading a mod or another
@@ -434,6 +451,7 @@ class Producer final : public Gpu {
             if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) ||
                 q.Budget <= q.CurrentUsage + 64 * MiB)
                 return fatal("galaxy local VRAM pressure");
+            spareBudget = q.Budget - q.CurrentUsage >= 1024 * MiB;
         }
         return true;
     }
@@ -446,20 +464,35 @@ class Producer final : public Gpu {
         top.clear(ctx.Get());
         return true;
     }
-    bool World(int slot, Pass pass, const Draw& draw, IDXGISwapChain* chain) override {
-        if (current != slot || slot < 0 || world || fault) return false;
+    bool World(int slot, Pass pass, const Draw& draw, IDXGISwapChain* chain, WorldIssue& issue) override {
+        D3D11_TEXTURE2D_DESC d{};
+        auto reject = [&](Miss miss, HRESULT hr = S_OK, int value = 0) {
+            issue = {pass, miss, d, hr, value};
+            return false;
+        };
+        auto dimensionsMiss = [&] {
+            if (d.Width != UINT(W) || d.Height != UINT(H)) return reject(Miss::Size);
+            if (d.ArraySize != 1 || d.MipLevels != 1) return reject(Miss::Layers);
+            return reject(Miss::Format);
+        };
+        if (current != slot || slot < 0 || world || fault) return reject(Miss::Slot);
         if (pass == Pass::Other) return true;
         if (pass == Pass::Restore) {
-            if (!scene || !chain || !transmission.view) return false;
+            if (low) return reject(Miss::MissingRestore);
+            if (!scene) return reject(Miss::NoSky);
+            if (!chain) return reject(Miss::NoChain);
+            if (!transmission.view) return reject(Miss::NoTransmission);
             auto hr = chain->GetBuffer(0, IID_PPV_ARGS(&back));
-            if (FAILED(hr)) return fatal("galaxy back buffer", !retry::Permanent(hr));
-            D3D11_TEXTURE2D_DESC d;
+            if (FAILED(hr)) {
+                reject(Miss::Buffer, hr);
+                return fatal("galaxy back buffer", !retry::Permanent(hr));
+            }
             back->GetDesc(&d);
-            if (!dimensions(d, Color) || d.SampleDesc.Count != samples.Count ||
-                d.SampleDesc.Quality != samples.Quality)
-                return false;
+            if (!dimensions(d, Color)) return dimensionsMiss();
+            if (d.SampleDesc.Count != samples.Count || d.SampleDesc.Quality != samples.Quality)
+                return reject(Miss::Samples);
             copy(ctx.Get(), ring[slot].textures[0].Get(), back.Get(), d);
-            if (!packHdr(slot, 1, scene.Get())) return false;
+            if (!packHdr(slot, 1, scene.Get())) return reject(Miss::Pack);
             transmission.tex->GetDesc(&d);
             copy(ctx.Get(), ring[slot].textures[3].Get(), transmission.tex.Get(), d);
             scene.Reset();
@@ -468,42 +501,86 @@ class Producer final : public Gpu {
         }
         if (pass == Pass::Pin) return true;
         Output dst;
-        if (!dst.get(ctx.Get())) return false;
+        if (!dst.get(ctx.Get())) return reject(dst.color ? Miss::MultipleTargets : Miss::NoTarget);
         ComPtr<ID3D11Resource> raw;
         dst.color->GetResource(&raw);
         ComPtr<Tex> source;
-        if (FAILED(raw.As(&source))) return false;
-        D3D11_TEXTURE2D_DESC d;
+        auto hr = raw.As(&source);
+        if (FAILED(hr)) return reject(Miss::Texture, hr);
         source->GetDesc(&d);
-        if (!dimensions(d, Hdr)) return pass == Pass::Text;
+        if (!dimensions(d, Hdr)) {
+            if (pass == Pass::Text) return true;
+            if (pass != Pass::Dust) return dimensionsMiss();
+            // Medium quality: the engine draws dust and centre to a private
+            // half-size plane. Neither has touched the sky yet. Keep a witness
+            // for the one full-size composite below; never resolve it ourselves.
+            if (!scene || (low && low.Get() != source.Get()) || restoredLow)
+                return reject(Miss::UnexpectedLow);
+            if (d.Width != UINT(W) / 2 || d.Height != UINT(H) / 2) return reject(Miss::LowSize);
+            if (d.Format != DXGI_FORMAT_R32G32B32A32_FLOAT) return reject(Miss::LowFormat);
+            if (!HalfDust(d, W, H)) return reject(Miss::LowSampling);
+            low = source;
+            return true;
+        }
         if (pass == Pass::Sky) {
-            if (scene || d.SampleDesc.Count > 8 || !d.SampleDesc.Count) return false;
+            if (scene) return reject(Miss::DuplicateSky);
+            if (d.SampleDesc.Count > 8 || !d.SampleDesc.Count) return reject(Miss::Samples);
             if (!transmission.view) {
                 skySamples = d.SampleDesc;
-                if (!fits(required, preCount()) || !transmission.init(dev.Get(), W, H, Transmission, skySamples))
-                    return fatal("galaxy transmission target or VRAM budget");
+                if (!fits(required, preCount())) {
+                    reject(Miss::Budget);
+                    return fatal("galaxy transmission VRAM budget");
+                }
+                if (!transmission.init(dev.Get(), W, H, Transmission, skySamples)) {
+                    reject(Miss::Transmission);
+                    return fatal("galaxy transmission target");
+                }
             }
-            if (skySamples.Count != d.SampleDesc.Count || skySamples.Quality != d.SampleDesc.Quality) return false;
+            if (skySamples.Count != d.SampleDesc.Count || skySamples.Quality != d.SampleDesc.Quality)
+                return reject(Miss::Samples);
             scene = source;
-            if (!packHdr(slot, 2, source.Get())) return false;
+            if (!packHdr(slot, 2, source.Get())) return reject(Miss::Pack);
             transmission.clear(ctx.Get(), 1.f);
             return true;
         }
-        if (!scene || source.Get() != scene.Get()) return false;
+        if (!scene) return reject(Miss::NoSky);
+        if (source.Get() != scene.Get()) return reject(Miss::DifferentTarget);
+        const bool restore = pass == Pass::LowRestore;
+        if (restore) {
+            if (!low || restoredLow) return reject(Miss::UnexpectedLow);
+            if (draw.kind != DrawKind::Plain || draw.start || draw.count != 3)
+                return reject(Miss::LowGeometry, S_OK, int(draw.count));
+            ComPtr<Srv> view;
+            ctx->PSGetShaderResources(0, 1, &view);
+            ComPtr<ID3D11Resource> sampled;
+            if (!view) return reject(Miss::LowSource);
+            view->GetResource(&sampled);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+            view->GetDesc(&sv);
+            const bool same = sampled.Get() == static_cast<ID3D11Resource*>(low.Get());
+            if (!LowSource(sv, same)) return reject(same ? Miss::LowView : Miss::LowSource);
+        } else if (low) return reject(Miss::MissingRestore);
         dst.readBlend(ctx.Get());
-        if (alphaMode(dst.blend.Get()) != 0) return false;
-        // This pass must not mutate the game's depth or stencil buffer.
+        // GalaxyRestore uses premultiplied RGB. The old sky is multiplied
+        // by INV_SRC_ALPHA exactly once, just as in the straight-alpha case.
+        const int mode = alphaMode(dst.blend.Get());
+        if (mode != (restore ? 1 : 0)) return reject(Miss::Blend, S_OK, mode);
         if (dst.depth) {
             ComPtr<ID3D11DepthStencilState> state;
             UINT stencil = 0;
             ctx->OMGetDepthStencilState(&state, &stencil);
-            if (!state) return false;
+            if (!state) return reject(Miss::DefaultDepth);
             D3D11_DEPTH_STENCIL_DESC dd{};
             state->GetDesc(&dd);
-            if ((dd.DepthEnable && dd.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) || dd.StencilEnable)
-                return false;
+            if (dd.DepthEnable && dd.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO)
+                return reject(Miss::WritesDepth);
+            if (dd.StencilEnable) return reject(Miss::Stencil);
         }
         dst.draw(ctx.Get(), transmission.view.Get(), dst.depth.Get(), skyBlend.Get(), draw);
+        if (restore) {
+            low.Reset();
+            restoredLow = true;
+        }
         return true;
     }
     bool OnBackBuffer() override {
@@ -653,6 +730,8 @@ class Producer final : public Gpu {
         }
         ctx->CopyResource(r.metadata.Get(), counters.Get());
         ctx->End(r.event.Get());
+        tag[slot] = ++submitted;
+        gpu_trace::Progress(0, submitted, completeThrough);
         return true;
     }
     void Reset() override {
@@ -665,6 +744,8 @@ class Producer final : public Gpu {
         backView.Reset();
         back.Reset();
         scene.Reset();
+        low.Reset();
+        restoredLow = false;
     }
     int Poll(int slot, int& extend) override {
         if (slot < 0 || slot >= Ring) return 2048;
@@ -676,6 +757,8 @@ class Producer final : public Gpu {
             fatal("GPU publication event", !retry::Permanent(hr));
             return 2048;
         }
+        completeThrough = std::max(completeThrough, tag[slot]);
+        gpu_trace::Progress(0, submitted, completeThrough);
         D3D11_MAPPED_SUBRESOURCE m{};
         hr = ctx->Map(r.metadata.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return -1;

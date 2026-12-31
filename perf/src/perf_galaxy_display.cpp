@@ -1,3 +1,4 @@
+#include "perf_gpu_trace.hpp"
 #include "galaxy/shared.hpp"
 #include "galaxy/compositor.hpp"
 #include "galaxy/pose.hpp"
@@ -59,7 +60,7 @@ class Display {
     Input inputs[Ring];
     ComPtr<ID3D11DeviceContext4> context4;
     ComPtr<ID3D11Fence> retired;
-    uint64_t stamp{}, active{}, used[Ring]{};
+    uint64_t stamp{}, active{}, used[Ring]{}, completed{};
     bool releasing[Ring]{};
     int a = -1, b = -1;
     double busySince{};
@@ -69,8 +70,11 @@ class Display {
         if (surface.visible && !surface.show(false)) shared.fail(surface.error, surface.transient);
     }
     void fail(const char* message, bool transient = true) {
+        const auto removed = surface.dev ? surface.dev->GetDeviceRemovedReason() : S_OK;
+        if (FAILED(removed))
+            gpu_trace::Lost(gpu_trace::Role::Display, message, removed, surface.dev.Get());
         if (!shared.stop)
-            shared.fail(message, transient && (!surface.dev || SUCCEEDED(surface.dev->GetDeviceRemovedReason())));
+            shared.fail(message, transient && SUCCEEDED(removed));
         hide();
     }
 
@@ -82,6 +86,8 @@ class Display {
             fail("display fence: adapter removed", false);
             return;
         }
+        completed = complete;
+        gpu_trace::Progress(3, stamp, completed);
         for (int i = 0; i < Ring; ++i) {
             if (!releasing[i] || complete < used[i]) continue;
             releasing[i] = false;
@@ -192,6 +198,7 @@ class Display {
             fail("display: retirement fence signal");
             return false;
         }
+        gpu_trace::Progress(3, stamp, completed);
         used[left] = used[b] = stamp;
         if (stale()) return true;
         if (!windowCurrent()) return false;
