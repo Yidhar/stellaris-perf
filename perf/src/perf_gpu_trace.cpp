@@ -10,6 +10,7 @@
 #include <emmintrin.h>
 #include <cstring>
 #include <cmath>
+#include <initializer_list>
 
 namespace perf::gpu_trace {
 alignas(64) std::atomic<bool> frozen{};
