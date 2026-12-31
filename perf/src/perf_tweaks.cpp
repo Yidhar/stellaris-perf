@@ -1736,6 +1736,7 @@ bool Install(uintptr_t base) {
                            "CFleetViewEntry::OnUpdate");
         state::Check(state::Id::Tooltip, tooltip::Install(base), "hook_or_layout");
         gui::Install(base);
+        scene::InstallImGui(base);
         design::Install(base);
         state::Check(state::Id::Alloc, alloc::Install(base), "hook_or_layout");
         state::Check(state::Id::Combat, combat::Install(base), "hook_or_layout");

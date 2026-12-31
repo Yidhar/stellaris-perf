@@ -262,6 +262,9 @@ struct Dump {
             .add(" bytes=").number(n ? counter.firstBytes : 0).add("\r\n");
     }
     void pictures() noexcept {
+        prefix(now).add("imgui(frames=").number(imgui.frames.load()).add(" draws=").number(imgui.draws.load())
+            .add(" swapped=").number(imgui.swapped.load()).add(" started_inside=").number(imgui.startedInside.load())
+            .add(")\r\n");
         append("append.cross", appendCross);
         append("append.split", appendSplit);
         append("append.early", appendEarly);

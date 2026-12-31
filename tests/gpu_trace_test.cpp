@@ -103,6 +103,7 @@ int main() {
         PresentBegin(Role::Display, i);
         PresentEnd(Role::Display, S_OK);
     }
+    imgui.frames=91; imgui.draws=210; imgui.swapped=70; imgui.startedInside=1;
     appendCross.Hit(121, 1240640);
     appendCross.Hit(999, 16);
     appendSplit.Hit(131, 4096);
@@ -141,6 +142,7 @@ int main() {
     CHECK(s.starts_with("before\r\n[") && s.ends_with("\r\nafter\r\n"));
     CHECK(s.find("loss role=scene at=synthetic hr=0x887A0006 (HUNG)") != s.npos);
     // The synthetic trigger must not be misreported as either device's reason.
+    CHECK(s.find("imgui(frames=91 draws=210 swapped=70 started_inside=1)") != s.npos);
     CHECK(s.find("append.cross count=2 first_serial=121 bytes=1240640") != s.npos);
     CHECK(s.find("append.split count=1 first_serial=131 bytes=4096") != s.npos);
     CHECK(s.find("append.early count=1 first_serial=156 bytes=80") != s.npos);

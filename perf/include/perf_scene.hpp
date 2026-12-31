@@ -16,11 +16,12 @@
 // Temporary pressure and presentation failures return the context and retry after a delay. Structural errors
 // (foreign context access, playback exceptions, persistent readback) still require an explicit off/on cycle.
 namespace perf::scene {
+void InstallImGui(uintptr_t base);
 void Configure(uintptr_t base, bool on, bool pause_idle, int hz, bool serialize);
 // Mark the first bind of each rewritten program per context handoff.
 void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept;
 void OnAppUpdate();                 // the game's thread, no picture being drawn
-void Drain();
+bool Drain();  // false: keep the DLL resident
 void* Real(void* p);                // the engine's own context or swap chain behind ours; any other pointer as it is
 extern std::atomic<bool> recording, pause_idle;
 inline bool Recording() { return recording.load(std::memory_order_relaxed); }

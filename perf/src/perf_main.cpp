@@ -261,7 +261,10 @@ perf::Settings ReadIni(const std::wstring& path) {
         perf::Log("variable_names: InitGame hook installed; unload deferred until process exit");
         ExitThread(0);
     }
-    perf::scene::Drain();
+    if (!perf::scene::Drain()) {
+        perf::Log("scene_thread: recorder or ImGui still active; unload deferred until process exit");
+        ExitThread(0);
+    }
     perf::galaxy::Drain();
     perf::Uninstall();
     perf::Log("stellaris_perf.dll unloading");

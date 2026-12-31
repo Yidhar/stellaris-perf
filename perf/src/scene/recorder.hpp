@@ -15,6 +15,8 @@ enum Stage : uint16_t { VS, PS, GS, HS, DS, CS, kStages };
 struct Bound {   // what is bound now, as the engine sees it
     struct S {
         void* shader = nullptr;
+        ID3D11ClassInstance* const* classes = nullptr;
+        UINT count = 0;
         ID3D11Buffer* cb[14] = {};
         UINT first[14] = {}, num[14] = {};
         ID3D11ShaderResourceView* srv[128] = {};
@@ -74,6 +76,9 @@ public:
     Host* host;
     Tape* tape = nullptr;     // null: every call goes straight through
     Bound now;
+    // Only the initial ReadState borrows this storage. WriteState copies
+    // the actual pointers into the new tape and pins each referenced object.
+    ID3D11ClassInstance* initial[kStages][D3D11_SHADER_MAX_INTERFACES]{};
     DWORD owner = 0;
 
     Recorder(ID3D11DeviceContext1* r, Host* h) : real(r), host(h) {}
@@ -175,15 +180,32 @@ public:
         void* q = KeepAll(v, n);
         tape->cmds.back().p = q;
     }
-    template <class T> void SetSh(Stage s, T* p, UINT classes) {
-        if (classes) host->Cannot("class instances");
-        now.s[s].shader = p;
-        Put(kShader, s).p = Keep(p);
+    template <class T> void SetSh(Stage stage, T* p, ID3D11ClassInstance* const* instances, UINT count) {
+        if (count > D3D11_SHADER_MAX_INTERFACES || (count && !instances)) {
+            host->Cannot("invalid shader class array");
+            return;
+        }
+        auto& s = now.s[stage];
+        s.shader = Keep(p);
+        s.count = p ? count : 0;
+        s.classes = s.count ? KeepAll(instances, s.count) : nullptr;
+        auto& c = Put(kShader, stage);
+        c.p = p;
+        c.b = s.count;  // a is reserved for the rewritten shader marker
+        c.q = const_cast<ID3D11ClassInstance**>(s.classes);
+    }
+    template <class T> void GetSh(Stage stage, T** p, ID3D11ClassInstance** out, UINT* count) {
+        const auto& s = now.s[stage];
+        if (p) *p = Hold(static_cast<T*>(s.shader));
+        if (!count) return;
+        const UINT n = out ? std::min(*count, s.count) : s.count;
+        if (out) for (UINT i = 0; i < n; ++i) out[i] = Hold(s.classes[i]);
+        *count = n;
     }
 #define STAGE(X, Shader) \
     void STDMETHODCALLTYPE X##SetConstantBuffers(UINT a, UINT n, ID3D11Buffer* const* b) override { PASS(X##SetConstantBuffers(a, n, b)); SetCb(X, a, n, b, nullptr, nullptr); } \
     void STDMETHODCALLTYPE X##SetShaderResources(UINT a, UINT n, ID3D11ShaderResourceView* const* v) override { PASS(X##SetShaderResources(a, n, v)); SetSrv(X, a, n, v); } \
-    void STDMETHODCALLTYPE X##SetShader(Shader* p, ID3D11ClassInstance* const* i, UINT n) override { PASS(X##SetShader(p, i, n)); SetSh(X, p, n); } \
+    void STDMETHODCALLTYPE X##SetShader(Shader* p, ID3D11ClassInstance* const* i, UINT n) override { PASS(X##SetShader(p, i, n)); SetSh(X, p, i, n); } \
     void STDMETHODCALLTYPE X##SetSamplers(UINT a, UINT n, ID3D11SamplerState* const* v) override { PASS(X##SetSamplers(a, n, v)); SetSmp(X, a, n, v); } \
     void STDMETHODCALLTYPE X##SetConstantBuffers1(UINT a, UINT n, ID3D11Buffer* const* b, const UINT* f, const UINT* k) override { PASS(X##SetConstantBuffers1(a, n, b, f, k)); SetCb(X, a, n, b, f, k); } \
     void STDMETHODCALLTYPE X##GetConstantBuffers(UINT a, UINT n, ID3D11Buffer** b) override { if (!Mine()) return real->X##GetConstantBuffers(a, n, b); for (UINT i = 0; i < n; ++i) b[i] = Hold(Nth(now.s[X].cb, a + i)); } \
@@ -191,7 +213,10 @@ public:
         for (UINT i = 0; i < n; ++i) { if (b) b[i] = Hold(Nth(now.s[X].cb, a + i)); if (f) f[i] = Nth(now.s[X].first, a + i); if (k) k[i] = Nth(now.s[X].num, a + i); } } \
     void STDMETHODCALLTYPE X##GetShaderResources(UINT a, UINT n, ID3D11ShaderResourceView** v) override { if (!Mine()) return real->X##GetShaderResources(a, n, v); for (UINT i = 0; i < n; ++i) v[i] = Hold(Nth(now.s[X].srv, a + i)); } \
     void STDMETHODCALLTYPE X##GetSamplers(UINT a, UINT n, ID3D11SamplerState** v) override { if (!Mine()) return real->X##GetSamplers(a, n, v); for (UINT i = 0; i < n; ++i) v[i] = Hold(Nth(now.s[X].smp, a + i)); } \
-    void STDMETHODCALLTYPE X##GetShader(Shader** p, ID3D11ClassInstance** i, UINT* n) override { if (!Mine()) return real->X##GetShader(p, i, n); *p = Hold((Shader*)now.s[X].shader); if (n) *n = 0; }
+    void STDMETHODCALLTYPE X##GetShader(Shader** p, ID3D11ClassInstance** i, UINT* n) override { \
+        if (Mine()) return GetSh(X, p, i, n); \
+        Shader* tmp = nullptr; real->X##GetShader(p ? p : &tmp, i, n); if (tmp) tmp->Release(); \
+    }
     STAGE(VS, ID3D11VertexShader)
     STAGE(PS, ID3D11PixelShader)
     STAGE(GS, ID3D11GeometryShader)
@@ -529,8 +554,22 @@ public:
     void STDMETHODCALLTYPE OMGetDepthStencilState(ID3D11DepthStencilState** d, UINT* r) override { if (!Mine()) return real->OMGetDepthStencilState(d, r); if (d) *d = Hold(now.depth); if (r) *r = now.ref; }
     void STDMETHODCALLTYPE SOGetTargets(UINT n, ID3D11Buffer** b) override { if (!Mine()) return real->SOGetTargets(n, b); for (UINT i = 0; i < n; ++i) b[i] = nullptr; }
     void STDMETHODCALLTYPE RSGetState(ID3D11RasterizerState** p) override { if (!Mine()) return real->RSGetState(p); *p = Hold(now.raster); }
-    void STDMETHODCALLTYPE RSGetViewports(UINT* n, D3D11_VIEWPORT* v) override { if (!Mine()) return real->RSGetViewports(n, v); if (v) memcpy(v, now.vp, std::min(*n, now.vps) * sizeof *v); *n = now.vps; }
-    void STDMETHODCALLTYPE RSGetScissorRects(UINT* n, D3D11_RECT* v) override { if (!Mine()) return real->RSGetScissorRects(n, v); if (v) memcpy(v, now.sc, std::min(*n, now.scs) * sizeof *v); *n = now.scs; }
+    template <class T, size_t N> static void Ranges(UINT* n, T* v, const T (&src)[N], UINT actual) {
+        if (!n) return;
+        if (!v) { *n = actual; return; }
+        const UINT capacity = std::min(*n, UINT(N));
+        *n = std::min(capacity, actual);
+        memcpy(v, src, *n * sizeof(T));
+        if (*n < capacity) memset(v + *n, 0, (capacity-*n) * sizeof(T));
+    }
+    void STDMETHODCALLTYPE RSGetViewports(UINT* n, D3D11_VIEWPORT* v) override {
+        if (!Mine()) return real->RSGetViewports(n, v);
+        Ranges(n, v, now.vp, now.vps);
+    }
+    void STDMETHODCALLTYPE RSGetScissorRects(UINT* n, D3D11_RECT* v) override {
+        if (!Mine()) return real->RSGetScissorRects(n, v);
+        Ranges(n, v, now.sc, now.scs);
+    }
     void STDMETHODCALLTYPE CSGetUnorderedAccessViews(UINT a, UINT n, ID3D11UnorderedAccessView** u) override { if (!Mine()) return real->CSGetUnorderedAccessViews(a, n, u); for (UINT i = 0; i < n; ++i) u[i] = nullptr; }
 
     // the whole
@@ -567,7 +606,9 @@ inline void Recorder::ReadState() {
     now = Bound{};
     ID3D11DeviceContext1* c = real;
     const auto drop = [](IUnknown* p) { if (p) p->Release(); };   // the context itself holds what is bound
-#define READ(X, Shader) { auto& s = now.s[X]; Shader* p = nullptr; c->X##GetShader(&p, nullptr, nullptr); s.shader = p; drop(p); \
+#define READ(X, Shader) { auto& s = now.s[X]; Shader* p = nullptr; s.count = D3D11_SHADER_MAX_INTERFACES; \
+        c->X##GetShader(&p, initial[X], &s.count); s.shader = p; drop(p); \
+        s.classes = s.count ? initial[X] : nullptr; for (UINT j = 0; j < s.count; ++j) drop(initial[X][j]); \
         c->X##GetConstantBuffers1(0, 14, s.cb, s.first, s.num); for (int i = 0; i < 14; ++i) { drop(s.cb[i]); if (s.num[i] >= 4096 && !s.first[i]) s.num[i] = 0; } \
         c->X##GetShaderResources(0, 128, s.srv); for (int i = 0; i < 128; ++i) { drop(s.srv[i]); if (s.srv[i]) s.srvs = i + 1; } \
         c->X##GetSamplers(0, 16, s.smp); for (auto* p : s.smp) drop(p); }
@@ -605,7 +646,7 @@ inline void Recorder::WriteState() {
     RSSetState(b.raster);
     for (int s = 0; s < kStages; ++s) {
         const auto& x = b.s[s];
-        if (x.shader) Put(kShader, (uint16_t)s).p = Keep((ID3D11DeviceChild*)x.shader);
+        if (x.shader) SetSh(Stage(s), static_cast<ID3D11DeviceChild*>(x.shader), x.classes, x.count);
         for (UINT i = 0; i < 14; ++i) if (x.cb[i]) SetCb((Stage)s, i, 1, &x.cb[i], x.num[i] ? &x.first[i] : nullptr, x.num[i] ? &x.num[i] : nullptr);
         for (UINT i = 0; i < (UINT)x.srvs; ++i) if (x.srv[i]) SetSrv((Stage)s, i, 1, &x.srv[i]);
         for (UINT i = 0; i < 16; ++i) if (x.smp[i]) SetSmp((Stage)s, i, 1, &x.smp[i]);

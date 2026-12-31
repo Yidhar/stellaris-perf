@@ -45,6 +45,13 @@ struct AppendCount {
     void Hit(uint64_t serial, uint32_t bytes) noexcept;
 };
 extern AppendCount appendCross, appendSplit, appendEarly;
+
+// Lifetime totals. Frames are calls to the DX11 backend; draws are
+// draw commands inside a successful recorder scope, not repeated displays.
+struct ImGuiCounts {
+    std::atomic<uint64_t> frames{}, draws{}, swapped{}, startedInside{};
+};
+inline ImGuiCounts imgui;
 void PlayBegin(uint64_t serial, uint64_t from) noexcept;
 void PlayEnd(uint64_t serial, uint64_t at, long hr = 0) noexcept;
 extern std::atomic<bool> frozen;

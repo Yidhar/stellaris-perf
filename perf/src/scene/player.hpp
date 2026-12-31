@@ -75,12 +75,12 @@ inline void Play(Tape& t, size_t from, size_t to, How how, ID3D11DeviceContext1*
             if (c.a && how == kFirst)
                 gpu_trace::Step(gpu_trace::Track::Shader, c.a == 2 ? "shader.exhaust.play" : "shader.mesh.play", 0, t.serial);
             switch (c.stage) {
-            case VS: r->VSSetShader((ID3D11VertexShader*)c.p, nullptr, 0); break;
-            case PS: r->PSSetShader((ID3D11PixelShader*)c.p, nullptr, 0); break;
-            case GS: r->GSSetShader((ID3D11GeometryShader*)c.p, nullptr, 0); break;
-            case HS: r->HSSetShader((ID3D11HullShader*)c.p, nullptr, 0); break;
-            case DS: r->DSSetShader((ID3D11DomainShader*)c.p, nullptr, 0); break;
-            case CS: r->CSSetShader((ID3D11ComputeShader*)c.p, nullptr, 0); break;
+            case VS: r->VSSetShader((ID3D11VertexShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
+            case PS: r->PSSetShader((ID3D11PixelShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
+            case GS: r->GSSetShader((ID3D11GeometryShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
+            case HS: r->HSSetShader((ID3D11HullShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
+            case DS: r->DSSetShader((ID3D11DomainShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
+            case CS: r->CSSetShader((ID3D11ComputeShader*)c.p, (ID3D11ClassInstance* const*)c.q, c.b); break;
             }
             break;
 #define EACH(what, ...) switch (c.stage) { case VS: r->VS##what(__VA_ARGS__); break; case PS: r->PS##what(__VA_ARGS__); break; case GS: r->GS##what(__VA_ARGS__); break; \

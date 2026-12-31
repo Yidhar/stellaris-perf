@@ -12,6 +12,8 @@
 #include "perf_tweaks.hpp"
 #include "scene/recorder.hpp"
 #include "scene/player.hpp"
+#include "scene/imgui.hpp"
+#include "perf_hooks.hpp"
 #include "scene/icon_capture.hpp"
 #include "stellaris_sdk.hpp"
 
@@ -574,6 +576,105 @@ icons::Index g_icons;
 Address pendingIcons = 0; // game thread only; never a member of Tape
 float iconWidth = 0, iconHeight = 0;
 
+// ImGui initializes from renderer->immediate, not the per-context
+// wrapper that the scene recorder takes over. Never patch a COM table.
+using BackendCall = void (*)();
+using GetPointer = Address (*)();
+BackendCall backendInit{}, backendShutdown{};
+imgui::Draw backendDraw{};
+Address imguiBase{};
+bool imguiReady{};
+std::atomic<unsigned> uiCalls{};
+
+imgui::Context** BackendSlot() noexcept {
+    __try {
+        if (!reinterpret_cast<GetPointer>(imguiBase + sdk::fn::ImGui_current)()) return nullptr;
+        const auto io = reinterpret_cast<GetPointer>(imguiBase + sdk::fn::ImGui_io)();
+        if (!io || At<Address>(io, sdk::rt::ImGui_name) != imguiBase + sdk::rt::ImGui_dx11Name) return nullptr;
+        const auto bd = At<Address>(io, sdk::rt::ImGui_backend);
+        if (!bd || At<void*>(bd, sdk::rt::ImGui_device) != g_renderer.device) return nullptr;
+        return reinterpret_cast<imgui::Context**>(bd + sdk::rt::ImGui_context);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+bool ImGuiOwner() noexcept {
+    return g_recorder && g_recorder->owner == GetCurrentThreadId();
+}
+void OnImGuiInit() {
+    if (Recording() && !ImGuiOwner()) return Fail("ImGui initialization outside the recording thread");
+    backendInit();
+    if (!Recording() || !ImGuiOwner()) return;
+    ++gpu_trace::imgui.startedInside;
+    imgui::Normalize(BackendSlot(), *g_recorder);
+}
+void OnImGuiShutdown() {
+    if (Recording() && !ImGuiOwner()) return Fail("ImGui shutdown outside the recording thread");
+    if (ImGuiOwner()) {
+        imgui::Restore(); // also invalidate a live borrow before the backend is freed
+        imgui::Normalize(BackendSlot(), *g_recorder);
+    }
+    backendShutdown();
+}
+void OnImGuiDraw(void* data) {
+    auto& totals = gpu_trace::imgui;
+    ++totals.frames;
+    if (!Recording()) return backendDraw(data);
+    if (!ImGuiOwner() || !g_recorder->tape) return Fail("ImGui draw outside its recording scope");
+    if (imgui::inside) return backendDraw(data);
+    auto** slot = BackendSlot();
+    auto& r = *g_recorder;
+    imgui::Normalize(slot, r);
+    if (!slot || *slot != r.real || r.foreign.load()) {
+        // Never guess a backend layout. Lend the context for this call;
+        // Fail hands it back to the game at the next safe point.
+        Fail("unrecognized ImGui DX11 context");
+        ++r.tape->direct;
+        g_renderer.Sync();
+        __try { backendDraw(data); }
+        __finally { g_renderer.SyncDone(); }
+        return;
+    }
+    ++totals.swapped;
+    totals.draws.fetch_add(imgui::Invoke(slot, r, backendDraw, data), std::memory_order_relaxed);
+}
+
+// Non-resident builds must not free trampolines with a backend call
+// still in flight. There is no per-frame call while ImGui is inactive.
+void InitEntry() {
+    ++uiCalls;
+    __try { OnImGuiInit(); }
+    __finally { --uiCalls; }
+}
+void ShutdownEntry() {
+    ++uiCalls;
+    __try { OnImGuiShutdown(); }
+    __finally { --uiCalls; }
+}
+void DrawEntry(void* data) {
+    ++uiCalls;
+    __try { OnImGuiDraw(data); }
+    __finally { --uiCalls; }
+}
+
+bool UiCode(Address rva, size_t n, uint32_t expected) noexcept {
+    __try {
+        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(imguiBase);
+        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(imguiBase + dos->e_lfanew);
+        const auto size = nt->OptionalHeader.SizeOfImage;
+        if (nt->FileHeader.TimeDateStamp != sdk::kExeTimestamp || !n || !rva || rva>=size || n>size-rva) return false;
+        uint32_t h = 2166136261u;
+        auto* b = reinterpret_cast<const uint8_t*>(imguiBase+rva);
+        for (size_t i=0; i<n; ++i) h = (h ^ b[i])*16777619u;
+        return h == expected;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+template<class T>
+bool UiHook(Address rva, T entry, T& original) {
+    auto* p = reinterpret_cast<void*>(imguiBase+rva);
+    return MH_CreateHook(p, reinterpret_cast<void*>(entry), reinterpret_cast<void**>(&original)) == MH_OK &&
+           EnableHook(p) == MH_OK;
+}
+
+
 void NewTape() {
     Tape* t = g_renderer.Take();
     t->serial = ++g_frames;
@@ -617,6 +718,8 @@ LRESULT CALLBACK Keys(int code, WPARAM w, LPARAM l) {
 }
 void Off(const char* why) {
     if (!recording || !g_recorder->mapped.empty()) return;   // in the middle of something: next time
+    imgui::Restore();
+    if (imguiReady && ImGuiOwner()) imgui::Normalize(BackendSlot(), *g_recorder);
     Tape* t = g_recorder->tape;
     gpu_trace::Step("scene.off", 0, t->serial);
     Tape rest;   // the engine goes on where the recording ends; written first, while the frame still holds what it names
@@ -708,6 +811,7 @@ bool Attach(DXGI_SWAP_CHAIN_DESC& desc) {
 }
 void On() {
     DXGI_SWAP_CHAIN_DESC desc{};
+    if (!imguiReady) return void(Refuse("ImGui hook or layout unavailable"));
     if (!Attach(desc)) return;
     BOOL exclusive = FALSE;   // there the window's thread and the presenting one can wait for each other
     HRESULT hr = g_renderer.chain->GetFullscreenState(&exclusive, nullptr);
@@ -850,6 +954,20 @@ HRESULT Chain::ResizeBuffers(UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) 
 HRESULT Chain::ResizeTarget(const DXGI_MODE_DESC* d) { Off("size"); return g_renderer.chain->ResizeTarget(d); }
 }  // namespace
 
+void InstallImGui(uintptr_t base) {
+    imguiBase = base;
+    imguiReady =
+        UiCode(sdk::fn::ImGui_init, sdk::rt::ImGui_init_bytes, sdk::rt::ImGui_init_fingerprint) &&
+        UiCode(sdk::fn::ImGui_shutdown, sdk::rt::ImGui_shutdown_bytes, sdk::rt::ImGui_shutdown_fingerprint) &&
+        UiCode(sdk::fn::ImGui_draw, sdk::rt::ImGui_draw_bytes, sdk::rt::ImGui_draw_fingerprint) &&
+        UiCode(sdk::fn::ImGui_current, sdk::rt::ImGui_current_bytes, sdk::rt::ImGui_current_fingerprint) &&
+        UiCode(sdk::fn::ImGui_io, sdk::rt::ImGui_io_bytes, sdk::rt::ImGui_io_fingerprint) &&
+        UiHook(sdk::fn::ImGui_init, InitEntry, backendInit) &&
+        UiHook(sdk::fn::ImGui_shutdown, ShutdownEntry, backendShutdown) &&
+        UiHook(sdk::fn::ImGui_draw, DrawEntry, backendDraw);
+    if (!imguiReady) Log("scene_thread: cannot verify or install ImGui redirection, keeping native rendering");
+}
+
 void Configure(uintptr_t base, bool on, bool idle, int hz, bool serialize) {
     serializeCreates.store(on && serialize, std::memory_order_relaxed);
     if (!on) g_reset = true;   // reset both kinds of stop on the game thread, after Off
@@ -891,11 +1009,21 @@ void OnAppUpdate() {
         if (!recording) Stopped();
     }
 }
-void Drain() {
-    if (!g_base) return;
+bool Drain() {
     g_drain = true;
+    if (!g_base) g_drained = true;
     for (int i = 0; i < 300 && !g_drained; ++i) Sleep(10);
-    if (g_drained) gpu_trace::SetDevice(gpu_trace::Role::Scene, nullptr);
+    if (!g_drained) return false;
+    gpu_trace::SetDevice(gpu_trace::Role::Scene, nullptr);
+    const auto disable = [](Address rva) {
+        const auto rc = MH_DisableHook(reinterpret_cast<void*>(imguiBase+rva));
+        return rc == MH_OK || rc == MH_ERROR_DISABLED;
+    };
+    if ((backendInit && !disable(sdk::fn::ImGui_init)) ||
+        (backendDraw && !disable(sdk::fn::ImGui_draw)) ||
+        (backendShutdown && !disable(sdk::fn::ImGui_shutdown))) return false;
+    for (int i=0; i<300 && uiCalls.load(); ++i) Sleep(10);
+    return uiCalls.load() == 0;
 }
 void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept {
     if (last == shaderEpoch) return;
@@ -1071,12 +1199,16 @@ int EffectiveRate(int native) noexcept {
     return t < g_moving_until ? std::max(hz, kMovingHz) : hz;
 }
 std::string Stats() {
-    char b[384];
-    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms retry=%u) append(cross=%llu split=%llu early=%llu)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
+    char b[512];
+    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms retry=%u) append(cross=%llu split=%llu early=%llu) imgui(frames=%llu draws=%llu swapped=%llu started_inside=%llu)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
              (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000, g_failed ? 0u : g_delay.load(),
              (unsigned long long)gpu_trace::appendCross.total.load(std::memory_order_relaxed),
              (unsigned long long)gpu_trace::appendSplit.total.load(std::memory_order_relaxed),
-             (unsigned long long)gpu_trace::appendEarly.total.load(std::memory_order_relaxed));
+             (unsigned long long)gpu_trace::appendEarly.total.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::imgui.frames.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::imgui.draws.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::imgui.swapped.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::imgui.startedInside.load(std::memory_order_relaxed));
     return b;
 }
 }  // namespace perf::scene
