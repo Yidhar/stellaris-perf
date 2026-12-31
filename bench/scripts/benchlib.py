@@ -181,7 +181,7 @@ INI_OFF = {"opinion_prefix": 0, "frame_smoothing": -1, "name_id_guard": 0, "vari
            "ai_weight_cache": 0, "ai_nested_inline": 0, "save_fast_format": 0, "save_fast_writer": 0, "tick_render_fps": 0,
            "frame_tree_prefetch": 0, "particle_batch": 0, "particle_scale_once": 0, "particle_prefetch": 0, "system_exit_batch": 0, "craft_trail_batch": 0, "craft_lookup": 0, "frame_wait_profile": 0, "gateway_index": 0, "gateway_profile": 0, "star_sources": 0, "military_border_sources": 0, "failed_path_proof": 0, "fleet_sources": 0, "bypass_access_once": 0, "decision_prefix": 0, "border_sources": 0,
            "design_static": 0, "design_profile": 0, "design_batch": 0, "design_available": 0, "design_defaults_parallel": 0, "trigger_eval": 0, "gateway_prune": 0,
-           "galaxy_decouple": 0, "galaxy_keyframe_hz": 30, "galaxy_profile": 0, "scene_thread": 0, "scene_pause_idle": 0, "scene_keyframe_hz": 10,
+           "galaxy_decouple": 0, "galaxy_keyframe_hz": 30, "galaxy_profile": 0, "scene_thread": 0, "scene_icon_smooth": 0, "scene_create_serial": 0, "scene_pause_idle": 0, "scene_keyframe_hz": 10,
            "render_rate": 0, "ui_probe": 0, "render_cap_between_ticks": 0, "phase_profile": 0, "phase_extra": "", "phase_callers": ""}
 
 

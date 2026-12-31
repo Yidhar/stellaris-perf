@@ -1,5 +1,6 @@
 #include "perf_galaxy.hpp"
 #include "perf_render.hpp"
+#include "perf_scene.hpp"
 #include "perf_tweaks.hpp"
 #include "galaxy/capture.hpp"
 #include "galaxy/compositor.hpp"
@@ -15,7 +16,7 @@ namespace perf::galaxy {
 
 std::atomic<bool> polling{};
 namespace {
-std::atomic<bool> requested{}, profile{};
+std::atomic<bool> requested{}, profile{}, trackIcons{};
 std::atomic<int> rate{30};
 std::atomic<uint64_t> revision{};
 Address image;
@@ -42,7 +43,7 @@ IndexedFn indexed;
 // A DirectComposition swap chain never goes through this engine wrapper.
 bool OnPresent(void* renderer) {
     static thread_local bool inside = false;
-    if (inside)
+    if (inside || !polling.load(std::memory_order_relaxed))
         return present(renderer);
     inside = true;
     presents.fetch_add(1);
@@ -61,16 +62,39 @@ void OnUpdate(Address self, Address b, Address c, Address d, Address e, float st
     if (camera)
         Camera(self, step);
 }
+// Stack entries are ephemeral. Observe only the outer main-thread layout,
+// immediately after the engine has sorted and positioned the member rows.
+using PlaceFn = void (*)(Address);
+PlaceFn place;
+thread_local bool collect;
+void OnPlace(Address stack) {
+    place(stack);
+    if (collect) scene::Column(stack);
+}
 void OnPost(Address owner, float dt) {
-    post(owner, dt);
+    const bool was = collect;
+    if (was) scene::Column(0); // nested layouts have ambiguous ownership
+    collect = !was && trackIcons.load(std::memory_order_relaxed) && scene::Recording() && scene::BeginColumns();
+    __try { post(owner, dt); }
+    __finally { collect = was; }
     if (IsOwner())
         Icons(owner);
+    else if (trackIcons.load(std::memory_order_relaxed) && scene::Recording())
+        scene::IconRoots(owner);
 }
 
 template <int Kind> Address Primitive(Address self, Address b, Address c, Address d, Address e, Address f, Address g) {
     auto fn = primitives[Kind];
-    if (!IsOwner())
-        return fn(self, b, c, d, e, f, g);
+    if (!IsOwner()) {
+        if (!trackIcons.load(std::memory_order_relaxed) || !scene::Recording())
+            return fn(self, b, c, d, e, f, g);
+        const auto previous = scene::iconTag;
+        scene::iconTag = scene::IconGroup(self);
+        Address result;
+        __try { result = fn(self, b, c, d, e, f, g); }
+        __finally { scene::iconTag = previous; }
+        return result;
+    }
     const auto previous = widget;
     const bool text = isText;
     widget = self;
@@ -133,6 +157,52 @@ const Hook hooks[]{
     Link(sdk::fn::Galaxy_panelIp, Primitive<4>, &primitives[4]),
 };
 
+// A signature mismatch on the optional stack observer must NOT take
+// down the galaxy compositor or smoothing of unstacked icons.
+bool columnInstalled;
+bool CodeMatches(Address rva, ptrdiff_t len, uint32_t expected) {
+    __try {
+        auto p = reinterpret_cast<const uint8_t*>(image + rva);
+        uint32_t hash = 2166136261u;
+        for (ptrdiff_t i=0; i<len; ++i) hash = (hash ^ p[i]) * 16777619u;
+        return len && rva && hash == expected;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// Shield, armour and health are progress sprites. Their *instance*
+// receives the same window transform as ordinary graphics. The shared
+// sprite type that emits the draw would not identify the owning icon.
+using SpecialFn = void (*)(Address, Address, Address, Address, float, unsigned short, Address);
+SpecialFn special[2];
+bool specialInstalled;
+template <int Kind>
+void Special(Address self, Address gui, Address context, Address transform, float alpha, unsigned short flags, Address texture) {
+    auto fn = special[Kind];
+    if (!trackIcons.load(std::memory_order_relaxed) || !scene::Recording())
+        return fn(self, gui, context, transform, alpha, flags, texture);
+    const auto previous = scene::iconTag;
+    scene::iconTag = scene::IconGroup(self);
+    __try { fn(self, gui, context, transform, alpha, flags, texture); }
+    __finally { scene::iconTag = previous; }
+}
+const Hook extras[] = {
+    Link(sdk::fn::Galaxy_progressIp, Special<0>, &special[0]),
+    Link(sdk::fn::Galaxy_frameIp, Special<1>, &special[1])
+};
+bool PrepareSpecial() {
+    if (!CodeMatches(sdk::fn::Galaxy_progressIp, sdk::rt::Galaxy_progressIp_bytes, sdk::rt::Galaxy_progressIp_fingerprint) ||
+        !CodeMatches(sdk::fn::Galaxy_frameIp, sdk::rt::Galaxy_frameIp_bytes, sdk::rt::Galaxy_frameIp_fingerprint)) return false;
+    unsigned used = 0;
+    for (const auto& h : extras) {
+        if (MH_CreateHook(reinterpret_cast<void*>(image+h.rva), h.detour, h.original) != MH_OK) {
+            while (used) MH_RemoveHook(reinterpret_cast<void*>(image+extras[--used].rva));
+            return false;
+        }
+        ++used;
+    }
+    return true;
+}
+
 const char* Verify() {
     __try {
         auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
@@ -176,6 +246,13 @@ bool Switch(bool on) {
                 }
                 ++n;
             }
+            specialInstalled = PrepareSpecial();
+            if (!specialInstalled) Log("scene_icon_smooth: progress/animated sprite hooks unavailable, keeping native UI");
+            columnInstalled = specialInstalled && CodeMatches(sdk::fn::Galaxy_stackPlace,
+                sdk::rt::Galaxy_stackPlace_bytes, sdk::rt::Galaxy_stackPlace_fingerprint) &&
+                MH_CreateHook(reinterpret_cast<void*>(image + sdk::fn::Galaxy_stackPlace),
+                              reinterpret_cast<void*>(OnPlace), reinterpret_cast<void**>(&place)) == MH_OK;
+            if (!columnInstalled) Log("scene_icon_smooth: no verified stack placement; stacked icons stay native");
             installed = true;
         }
     }
@@ -185,7 +262,17 @@ bool Switch(bool on) {
         if ((on ? MH_QueueEnableHook(p) : MH_QueueDisableHook(p)) != MH_OK)
             ok = false;
     }
+    if (specialInstalled) for (const auto& h : extras) {
+        auto* p = reinterpret_cast<void*>(image + h.rva);
+        if ((on ? MH_QueueEnableHook(p) : MH_QueueDisableHook(p)) != MH_OK) ok=false;
+    }
+    auto* column = reinterpret_cast<void*>(image + sdk::fn::Galaxy_stackPlace);
+    if (columnInstalled && (on ? MH_QueueEnableHook(column) : MH_QueueDisableHook(column)) != MH_OK)
+        ok = false;
     if (!ok || MH_ApplyQueued() != MH_OK) {
+        if (columnInstalled) MH_QueueDisableHook(column);
+        if (specialInstalled) for (const auto& h : extras)
+            MH_QueueDisableHook(reinterpret_cast<void*>(image+h.rva));
         for (const auto& h : hooks)
             MH_QueueDisableHook(reinterpret_cast<void*>(image + h.rva));
         MH_ApplyQueued();
@@ -314,19 +401,37 @@ void Configure(uintptr_t base, bool on, int hz, bool diagnostics) {
     }
     Log("galaxy: requested=%d galaxy_keyframe_hz=%d profile=%d", on, hz, diagnostics);
 }
+// Shared GUI hooks only. Do not prepare a compositor, start polling or
+// touch the galaxy rate when just the system icons are wanted.
+void TrackIcons(uintptr_t base, bool on) {
+    if (on && !active && !blocked) {
+        image = base;
+        CaptureStart(base);
+        if (!Switch(true)) blocked = true;
+    }
+    const bool want = on && active && specialInstalled;
+    if (want != trackIcons.load()) {
+        // If an option changes between an icon's background and its text,
+        // invalidate this whole tape. No dangling half-shifted island.
+        ++scene::iconRevision;
+        trackIcons.store(want);
+        ++scene::iconRevision;
+    }
+}
 void Service() {
     // SetUserSettings skips unchanged INI values. Service runs on the same
     // worker every two seconds, even when no map has ever been captured.
     if (shaders.pending && shaders.retry.due(GetTickCount64()))
         Configure(shaders.pending, true, RequestedRate(), Profiling());
     if (active && !Requested() && Drained()) {
-        Switch(false);
+        if (!trackIcons) Switch(false);
         polling = false;
     }
     Flush();
 }
 void Drain() {
     shaders.cancel();
+    trackIcons = false;
     if (!active)
         return;
     requested = false;

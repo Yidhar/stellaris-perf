@@ -2,8 +2,27 @@
 // The scene thread's side of perf_fleet.hpp: where the crafts are between two frames, which are in view, and their draws.
 #include "moves.hpp"
 #include "../../include/perf_fleet.hpp"
+#include "../../include/perf_gpu_trace.hpp"
 
 namespace perf::scene {
+// Count calls here, not when a command is recorded: a single fleet command can
+// produce no draws, or many, and the same view can share one upload across draws.
+struct Issued {
+    gpu_trace::Counts& counts;
+    size_t at;
+    bool Ok(HRESULT hr) const {
+        if (SUCCEEDED(hr)) return true;
+        if (!counts.error) counts.error = hr, counts.errorAt = at;
+        return false;
+    }
+    bool Discard(ID3D11DeviceContext1* c, ID3D11Resource* buffer, UINT bytes, D3D11_MAPPED_SUBRESOURCE& m) const {
+        if (!Ok(c->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+        ++counts.discards;
+        counts.discardBytes += bytes;   // full buffer ByteWidth, not just the prefix written
+        return true;
+    }
+};
+
 class Fleet {
     struct Known { uint32_t id = 0; int32_t row = -1; uint64_t serial = 0; };
     struct Pose { float from[16]; double burning; bool moves; };
@@ -154,7 +173,7 @@ public:
         v.total = at;
         return v;
     }
-    bool Fill(View& v, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool) {
+    bool Fill(View& v, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool, Issued issued) {
         if (v.filled) return true;
         if (!v.total) return false;
         const UINT need = (UINT)v.total * fleet::kElement;
@@ -162,11 +181,11 @@ public:
             if (v.buffer) v.buffer->Release(), v.buffer = nullptr;
             const D3D11_BUFFER_DESC d{(need + need / 4 + 0xffff) & ~0xffffu, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
             v.room = 0;
-            if (FAILED(device->CreateBuffer(&d, nullptr, &v.buffer))) { v.buffer = nullptr; return false; }
+            if (!issued.Ok(device->CreateBuffer(&d, nullptr, &v.buffer))) { v.buffer = nullptr; return false; }
             v.room = d.ByteWidth;
         }
         D3D11_MAPPED_SUBRESOURCE m;
-        if (FAILED(c->Map(v.buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+        if (!issued.Discard(c, v.buffer, v.room, m)) return false;
         const auto& classes = *frame->classes;
         const int n = (int)frame->rows.size(), cells = Cells(*frame);
         const bool ok = pool.For(n, kChunk, [&](int from, int to, int) {
@@ -189,23 +208,24 @@ public:
         c->Unmap(v.buffer, 0);
         return v.filled = ok;
     }
-    void Hulls(const fleet::Look& look, const CraftDraw& d, const Camera& camera, float alpha, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool) {
+    void Hulls(const fleet::Look& look, const CraftDraw& d, const Camera& camera, float alpha, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool, Issued issued) {
         if (!frame || frame->rows.empty() || d.cls >= (int)frame->classes->size()) return;
         View& v = See(look, camera, alpha, pool);
         const int cell = d.cls * fleet::kLevels + d.level, n = v.count[cell];
-        if (!n || !Fill(v, device, c, pool)) return;
+        if (!n || !Fill(v, device, c, pool, issued)) return;
         const int step = d.instanced ? fleet::kInstances : 1;
         for (int i = 0; i < n; i += step) {
             const int part = std::min(step, n - i);
             const UINT at = (UINT)(v.first[cell] + i) * (fleet::kElement / 16), size = (UINT)part * (fleet::kElement / 16);
-            if (d.stages & 2) c->VSSetConstantBuffers1(1, 1, &v.buffer, &at, &size);
-            if (d.stages & 1) c->PSSetConstantBuffers1(1, 1, &v.buffer, &at, &size);
+            if (d.stages & 2) c->VSSetConstantBuffers1(1, 1, &v.buffer, &at, &size), ++issued.counts.cb1;
+            if (d.stages & 1) c->PSSetConstantBuffers1(1, 1, &v.buffer, &at, &size), ++issued.counts.cb1;
             if (d.instanced) c->DrawIndexedInstanced(d.indices, (UINT)part, 0, 0, 0);
             else c->DrawIndexed(d.indices, 0, 0);
+            ++issued.counts.draws;
         }
     }
     // the records of the flames in view, every set from its own place on
-    void Records(const fleet::Look& look, const FlameSets& s, ID3D11Buffer* to, const Camera& camera, float alpha, ID3D11DeviceContext1* c, Pool& pool) {
+    void Records(const fleet::Look& look, const FlameSets& s, ID3D11Buffer* to, UINT bytes, const Camera& camera, float alpha, ID3D11DeviceContext1* c, Pool& pool, Issued issued) {
         if (!frame) return;
         View& v = See(look, camera, alpha, pool);
         const int n = (int)frame->rows.size(), sets = (int)s.first.size(), chunks = (n + kChunk - 1) / kChunk;
@@ -218,7 +238,7 @@ public:
         for (int ch = 0; ch < chunks; ++ch) for (int k = 0; k < sets; ++k) { int& x = sums[(size_t)ch * sets + k]; const int m = x; x = v.per_set[k], v.per_set[k] += m; }
         for (int k = 0; k < sets; ++k) v.per_set[k] = std::min(v.per_set[k], (k + 1 < sets ? s.first[k + 1] : s.room) - s.first[k]);
         D3D11_MAPPED_SUBRESOURCE m;
-        if (FAILED(c->Map(to, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { v.per_set.assign(sets, 0); return; }
+        if (!issued.Discard(c, to, bytes, m)) { v.per_set.assign(sets, 0); return; }
         auto* out = (exhaust::Record*)m.pData;
         pool.For(n, kChunk, [&](int from, int end, int) {
             int* p = &sums[(size_t)(from / kChunk) * sets];
@@ -233,18 +253,18 @@ public:
         c->Unmap(to, 0);
     }
     // all trails as one strip: those behind stay as they are, the newest sections come out as the craft gets there
-    void Trails(float alpha, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool) {
+    void Trails(float alpha, ID3D11Device* device, ID3D11DeviceContext1* c, Pool& pool, Issued issued) {
         if (!frame || frame->pieces.empty()) return;
         const UINT need = (UINT)(frame->vertices.size() * sizeof(fleet::Vertex));
         if (strip_room_ < need || strip_room_ > need * 8 + (1 << 20)) {
             if (strip_) strip_->Release(), strip_ = nullptr;
             const D3D11_BUFFER_DESC d{(need + need / 4 + 0xffff) & ~0xffffu, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
             strip_room_ = 0;
-            if (FAILED(device->CreateBuffer(&d, nullptr, &strip_))) { strip_ = nullptr; return; }
+            if (!issued.Ok(device->CreateBuffer(&d, nullptr, &strip_))) { strip_ = nullptr; return; }
             strip_room_ = d.ByteWidth;
         }
         D3D11_MAPPED_SUBRESOURCE m;
-        if (FAILED(c->Map(strip_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+        if (!issued.Discard(c, strip_, strip_room_, m)) return;
         const auto* v = frame->vertices.data();
         auto* o = (fleet::Vertex*)m.pData;
         const auto& pieces = frame->pieces;
@@ -274,6 +294,7 @@ public:
         c->IASetVertexBuffers(0, 1, &strip_, &stride, &zero);
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         c->Draw((UINT)(pieces.back().start + pieces.back().n), 0);
+        ++issued.counts.draws;
     }
     int Flames(int view, int set) const {
         const View& v = views_[view & 7];

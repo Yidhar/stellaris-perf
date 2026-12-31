@@ -217,6 +217,8 @@ struct Settings {
     int galaxy_pin_batch = 1;
     // The inside of a system is drawn by a thread of the plugin, at the display's own rate (perf_scene.hpp)
     bool scene_thread = true;
+    bool scene_create_serial = false;
+    bool scene_icon_smooth = true;
     bool scene_pause_idle = true;
     int scene_keyframe_hz = 10;
     // Leaving a system: the particles, meshes and strike crafts destroyed in one go are taken out of the engine's arrays

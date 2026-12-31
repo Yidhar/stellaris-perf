@@ -1,3 +1,6 @@
+#include "perf_picture.hpp"
+#include "perf_device_trace.hpp"
+#include "perf_name_wide.hpp"
 #include "perf_gpu_trace.hpp"
 #include "perf_gpu_watch.hpp"
 #include "perf_galaxy.hpp"
@@ -9,6 +12,7 @@
 #include "perf_tweaks.hpp"
 #include "scene/recorder.hpp"
 #include "scene/player.hpp"
+#include "scene/icon_capture.hpp"
 #include "stellaris_sdk.hpp"
 
 #include <d3d11_4.h>
@@ -28,6 +32,7 @@
 #include <vector>
 
 namespace perf::scene {
+std::atomic<bool> serializeCreates{};
 std::atomic<bool> recording{false}, pause_idle{false};
 double Now() {
     static const double period = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1. / (double)f.QuadPart; }();
@@ -149,14 +154,16 @@ private:
     // frame the game hands over the main thread calls Present once as a mere test (DXGI_PRESENT_TEST shows nothing). That
     // is never done while a picture is being drawn: `picture` is held for each. The main thread does not wait for it, but
     // tries again with every pass of the main loop, and only when the next frame is ready it has to.
-    std::mutex picture;
+    Picture picture;
     bool mine = false, owed = false;     // main thread: it holds `picture`; the call for the last frame is still to be made
     void Test() {
 #ifdef PERF_TEST_FAULTS
         gpu_watch::PresentScope ignore;
 #endif
         owed = false;
+        gpu_trace::Step(gpu_trace::Track::Device, "main.test.begin");
         const HRESULT hr = chain->Present(0, DXGI_PRESENT_TEST);
+        gpu_trace::Step(gpu_trace::Track::Device, "main.test.end", hr);
         ++told_n;
         if (retry::DeviceLost(hr)) gpu_trace::Lost(gpu_trace::Role::Scene, "test", hr, device);
     }
@@ -177,6 +184,7 @@ public:
         if (!picture.try_lock()) {
             if (!must) return;
             const double from = Now();
+            gpu_trace::Step(gpu_trace::Track::Device, "main.wait.picture");
             picture.lock();
             waited += Now() - from, ++waited_n;
         }
@@ -198,6 +206,7 @@ public:
     }
     std::vector<const char*> told;
     void Note(const char* what) override {
+        gpu_trace::Step(gpu_trace::Track::Borrow, what, 0, recorder->tape->serial);
         ++g_direct;
         if (std::find(told.begin(), told.end(), what) != told.end()) return;
         told.push_back(what);
@@ -207,19 +216,32 @@ public:
     int depth = 0;
     void Sync() override {
         if (depth++) return;
+        gpu_trace::Step(gpu_trace::Track::Borrow, "sync.request", 0, recorder->tape->serial);
         Loose loose(*this);
         std::unique_lock<std::mutex> l(m);
         partial = recorder->tape;
         SetEvent(wake);
         changed.wait(l, [&] { return lent || parked; });
+        gpu_trace::Step(gpu_trace::Track::Borrow, "sync.granted", 0, recorder->tape->serial);
     }
     void SyncDone() override {
         if (--depth) return;
         std::lock_guard<std::mutex> l(m);
+        gpu_trace::Step(gpu_trace::Track::Borrow, "sync.return");
         lent = false, partial = nullptr;
         changed.notify_all();
     }
     void Gone() override;
+    bool enterCreate() {
+        if (mine || depth) return false; // already exclusive or in a synchronous borrow
+        picture.lock();
+        mine = true;
+        return true;
+    }
+    void leaveCreate() {
+        mine = false;
+        picture.unlock();
+    }
     bool firstSubmit{}, firstPlay{};
     void Submit(Tape* t) {
         Loose loose(*this);
@@ -229,6 +251,7 @@ public:
             firstSubmit = false;
             gpu_trace::Step("scene.first.submit", 0, t->serial);
         }
+        gpu_trace::Step(gpu_trace::Track::Submit, "scene.submit", 0, t->serial);
         ready.push_back(t);
         SetEvent(wake);
     }
@@ -322,7 +345,7 @@ private:
                     Tape* p = partial;
                     l.unlock();
                     {
-                        std::lock_guard<std::mutex> g(picture);
+                        Picture::Draw g(picture);
                         const Turn turn = shown->Next(*p, true, true);
                         Guard(*p, turn.from, p->cmds.size(), turn.how);
                     }
@@ -382,7 +405,9 @@ private:
         s.moves.Next(t, alpha);
         s.fleet.Next(t.crafts, alpha, s.moves.jump, s.moves.pool);
         s.path.Next(t.camera, alpha);
+        s.pins.Next(t, alpha, s.path.Moving());
         for (Cmd& c : t.cmds) if (c.op == kWrite) s.path.Mark(c);
+        if (s.path.Moving()) tiled::Plan(t);
     }
     bool Match(Tape& t, float alpha) {
         __try {
@@ -395,23 +420,24 @@ private:
     }
 
     void Show(bool fresh) {
-        std::lock_guard<std::mutex> g(picture);
+        Picture::Draw g(picture);
         Shown& s = *shown;
         Tape& t = *s.tape;
         s.moves.alpha = (float)s.Alpha(Now());
         s.path.At(s.moves.alpha);
+        s.pins.At(s.path.now, s.moves.alpha, s.path.exact);
         const Turn turn = s.Next(t, fresh, false);
         Guard(t, turn.from, t.cmds.size(), turn.how);   // from the start even where a part was played already: with one camera for all of it
         t.played = t.cmds.size();
         // Keep playing incoming work (including partial frames) right through
         // End: only repeats and presentation cease on a temporary failure.
         if (!t.present || broken || g_pending || g_failed) return;
-        gpu_trace::Step("scene.present1.enter", 0, t.serial);
+        gpu_trace::PresentBegin(gpu_trace::Role::Scene, t.serial);
         const DXGI_PRESENT_PARAMETERS whole{};
         HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
                      fault::On(fault::kLatency) ? DXGI_ERROR_WAIT_TIMEOUT :
                      fault::On(fault::kTransientPresent) ? E_FAIL : chain1->Present1(t.vsync ? 1 : 0, 0, &whole);
-        gpu_trace::Step("scene.present1.exit", hr, t.serial);
+        gpu_trace::PresentEnd(gpu_trace::Role::Scene, hr);
         if (retry::DeviceLost(hr)) gpu_trace::Lost(gpu_trace::Role::Scene, "Present1", hr, device);
         if (fault::On(fault::kPresent)) hr = DXGI_ERROR_DEVICE_REMOVED;
         if (hr != S_OK) {
@@ -435,15 +461,26 @@ private:
             gpu_trace::Step("scene.first.play", 0, t.serial);
         }
         shown->fleet.Begin();
+        if (from >= to) return;
+        gpu_trace::PlayBegin(t.serial, from);
+        auto& counts = shown->counts;
+        counts = {};
+        counts.commands = to - from;
         for (at_ = from; at_ < to; ++at_) {   // what comes after it is played all the same: it may fill a texture the engine needs later
             __try {
                 if (fault::On(fault::kPlay) && at_ == from) RaiseException(0xE0000001, 0, 0, nullptr);
                 Play(t, at_, to, how);
-                return;
+                break;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
-                Fail("an exception while a frame was played", GetExceptionCode());
+                const long code = static_cast<long>(GetExceptionCode());
+                if (!counts.error) counts.error = code, counts.errorAt = at_;
+                gpu_trace::Cursor(at_);
+                gpu_trace::Step(gpu_trace::Track::Play, "play.fault", code, at_);
+                Fail("an exception while a frame was played", code);
             }
         }
+        gpu_trace::Frame(t.serial, counts);
+        gpu_trace::PlayEnd(t.serial, to - 1, counts.error);
     }
 public:
     void Play(Tape& t, size_t from, size_t to, How how) { scene::Play(t, from, to, how, real, device, shown.get(), at_); }
@@ -472,9 +509,11 @@ bool Pressure(bool first) {
     ComPtr<IDXGIAdapter> card;
     ComPtr<IDXGIAdapter3> adapter;
     DXGI_QUERY_VIDEO_MEMORY_INFO q{};
-    return SUCCEEDED(g_renderer.device->QueryInterface(IID_PPV_ARGS(&dx))) && SUCCEEDED(dx->GetAdapter(&card)) &&
-           SUCCEEDED(card.As(&adapter)) && SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) &&
-           q.Budget && q.Budget <= q.CurrentUsage + (64ull << 20);
+    if (FAILED(g_renderer.device->QueryInterface(IID_PPV_ARGS(&dx))) || FAILED(dx->GetAdapter(&card)) ||
+        FAILED(card.As(&adapter)) || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)))
+        return false;
+    gpu_trace::Sample(q.CurrentUsage, q.Budget, now);
+    return q.Budget && q.Budget <= q.CurrentUsage + (64ull << 20);
 }
 
 Address PlayersCamera() {
@@ -531,12 +570,19 @@ public:
 };
 Chain* g_chain = nullptr;        // as the recorder: made once, never destroyed
 Recorder* g_recorder = nullptr;
+icons::Index g_icons;
+Address pendingIcons = 0; // game thread only; never a member of Tape
+float iconWidth = 0, iconHeight = 0;
 
 void NewTape() {
     Tape* t = g_renderer.Take();
     t->serial = ++g_frames;
     t->cmds.reserve(4096);
     g_recorder->tape = t;
+    g_recorder->screenView = nullptr;
+    pendingIcons = 0;
+    t->icons.revision = iconRevision.load();
+    gpu_trace::Step(gpu_trace::Track::Submit, "record.start", 0, t->serial);
     g_recorder->WriteState();   // names, and so holds, what is still bound from the frame before
 }
 // Writes the engine's own pointer back where ours still stands. The memory is the renderer's: when the engine gives that up
@@ -570,8 +616,9 @@ LRESULT CALLBACK Keys(int code, WPARAM w, LPARAM l) {
     return CallNextHookEx(nullptr, code, w, l);
 }
 void Off(const char* why) {
-    if (!recording || g_recorder->mapped) return;   // in the middle of something: next time
+    if (!recording || !g_recorder->mapped.empty()) return;   // in the middle of something: next time
     Tape* t = g_recorder->tape;
+    gpu_trace::Step("scene.off", 0, t->serial);
     Tape rest;   // the engine goes on where the recording ends; written first, while the frame still holds what it names
     g_recorder->tape = &rest;
     g_recorder->WriteState();
@@ -583,9 +630,11 @@ void Off(const char* why) {
     g_game = 0, g_window = nullptr, render::Forget();
     g_renderer.Submit(t);
     g_renderer.End();
+    device_trace::Stop();
 #ifdef PERF_TEST_FAULTS
     gpu_watch::Stop();
 #endif
+    gpu_trace::Step(gpu_trace::Track::Device, "main.restore", 0, rest.cmds.size());
     g_renderer.Play(rest, 0, rest.cmds.size(), kFirst);
     g_threads->SetMultithreadProtected(g_threads_before);
     g_renderer.chain1->Release(), g_renderer.chain1 = nullptr;
@@ -692,8 +741,22 @@ void On() {
     sourceDue = false;
     g_game = At<Address>(g_base, sdk::glob::g_CurrentInGameIdler);
     g_threads_before = g_threads->SetMultithreadProtected(TRUE);
+    gpu_trace::Step("scene.on");
+    gpu_trace::Step(gpu_trace::Track::Device, "main.read.state");
     g_recorder->ReadState();
     g_recorder->owner = GetCurrentThreadId();
+    g_recorder->screen = nullptr;
+    // Acquire identity while we still own the chain exclusively. Failure
+    // disables only the icons for this activation. Never retry from a draw.
+    ID3D11Texture2D* surface = nullptr;
+    if (SUCCEEDED(g_renderer.chain->GetBuffer(0, IID_PPV_ARGS(&surface))) && surface) {
+        D3D11_TEXTURE2D_DESC size{};
+        surface->GetDesc(&size);
+        iconWidth = float(size.Width);
+        iconHeight = float(size.Height);
+        g_recorder->screen = surface;
+        surface->Release();
+    }
     g_recorder->foreign = false;
     g_recorder->added.clear();
     g_reads = 0, g_exclusive = false;
@@ -702,6 +765,7 @@ void On() {
     // failure discard only unpublished work; never use this for a live tape.
     auto cancel = [] {
         recording = false;
+        device_trace::Stop();
 #ifdef PERF_TEST_FAULTS
         gpu_watch::Stop();
 #endif
@@ -721,6 +785,12 @@ void On() {
 #ifdef PERF_TEST_FAULTS
     gpu_watch::Start(g_renderer.real, &g_renderer.depth);
 #endif
+    // A loader may have fetched a method address before Stop. Only a
+    // process-lifetime build may publish a forwarding table to such callers.
+    const bool traced = name_ids::wide::Retained() &&
+        !(g_renderer.device->GetCreationFlags() & D3D11_CREATE_DEVICE_DEBUG) &&
+        device_trace::Start(g_renderer.device);
+    gpu_trace::Step(traced ? "device.trace.active" : "device.trace.unavailable");
     recording = true;
     try {
         NewTape();
@@ -732,6 +802,7 @@ void On() {
     }
     At<void*>(g_slot_context) = (ID3D11DeviceContext*)g_recorder, At<void*>(g_slot_chain) = (IDXGISwapChain*)g_chain;
     gpu_trace::Memory("scene.enter", g_renderer.device);
+    if (!traced && serializeCreates.load()) Log("scene_create_serial: inactive; no device observer");
     if (!g_entered++) Log("scene_thread: the inside of systems is drawn on its own thread");
 }
 
@@ -753,6 +824,7 @@ HRESULT Chain::Present(UINT interval, UINT flags) {
     Tape* t = g_recorder->tape;
     if (!(flags & DXGI_PRESENT_TEST)) sourceDue = false;
     ReadCamera(t->camera);
+    if ((t->icons.revision & 1) || t->icons.revision != iconRevision.load()) t->icons.bad = true;
     t->present = !(flags & DXGI_PRESENT_TEST), t->vsync = interval != 0;
     float most = 0;
     for (int i = 0; i < 16; ++i) most = std::max(most, std::abs(t->camera.view[i] - g_last_view[i]) / std::max(1.f, std::abs(t->camera.view[i])));
@@ -778,7 +850,8 @@ HRESULT Chain::ResizeBuffers(UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) 
 HRESULT Chain::ResizeTarget(const DXGI_MODE_DESC* d) { Off("size"); return g_renderer.chain->ResizeTarget(d); }
 }  // namespace
 
-void Configure(uintptr_t base, bool on, bool idle, int hz) {
+void Configure(uintptr_t base, bool on, bool idle, int hz, bool serialize) {
+    serializeCreates.store(on && serialize, std::memory_order_relaxed);
     if (!on) g_reset = true;   // reset both kinds of stop on the game thread, after Off
     g_hz = hz, pause_idle = idle, g_base = base, g_on = on;
 }
@@ -835,7 +908,41 @@ void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept {
             return;
         }
     }
-    gpu_trace::Step(exhaust ? "shader.exhaust.direct" : "shader.mesh.direct");
+    gpu_trace::Step(gpu_trace::Track::Shader, exhaust ? "shader.exhaust.direct" : "shader.mesh.direct");
+}
+bool BeginColumns() noexcept {
+    if (!recording || GetCurrentThreadId() != g_recorder->owner || !g_recorder->tape) return false;
+    g_icons.columns.Begin();
+    return true;
+}
+void Column(uintptr_t sorted) noexcept {
+    if (sorted) g_icons.columns.Add(sorted);
+    else g_icons.columns.failed = true;
+}
+void IconRoots(uintptr_t manager) noexcept {
+    if (!recording || GetCurrentThreadId() != g_recorder->owner || !g_recorder->tape) return;
+    if (!g_recorder->screen) return;
+    // PostCameraUpdate runs even when a main-loop pass will not render.
+    // Just keep its most recent manager, not a traversal per opportunity.
+    pendingIcons = manager;
+}
+uint16_t IconGroup(uintptr_t object) noexcept {
+    if (!recording || GetCurrentThreadId() != g_recorder->owner || !g_recorder->tape) return 0;
+    auto& t = *g_recorder->tape;
+    if (pendingIcons) {
+        // First real UI primitive of this source. The borrowed manager belongs
+        // to this game; don't follow it across teardown or a second layout.
+        const auto manager = pendingIcons;
+        pendingIcons = 0;
+        if (At<Address>(g_base, sdk::glob::g_CurrentInGameIdler) != g_game || t.icons.tagged)
+            t.icons.bad = true;
+        else {
+            t.icons.w = iconWidth;
+            t.icons.h = iconHeight;
+            g_icons.Capture(g_base, manager, t);
+        }
+    }
+    return g_icons.Find(object, t);
 }
 bool PlayerCamera(void* camera) {
     const Address p = PlayersCamera(), c = (Address)camera;
@@ -872,6 +979,22 @@ uint64_t* Keys(void* data, int n, int stride, Kind kind) {
     return keys;
 }
 }  // namespace perf::scene
+namespace perf::device_trace {
+bool EnterCreate(const void* caller) noexcept {
+    if (!scene::serializeCreates.load(std::memory_order_relaxed) ||
+        !scene::recording.load(std::memory_order_acquire) ||
+        GetCurrentThreadId() != scene::g_recorder->owner) return false;
+    // No loader lock, and in particular no picture lock beneath D3D's
+    // internal locks if the runtime re-enters a public method.
+    MEMORY_BASIC_INFORMATION site{}, here{};
+    if (!VirtualQuery(caller, &site, sizeof site) || site.Type != MEM_IMAGE) return false;
+    if (site.AllocationBase != reinterpret_cast<void*>(scene::g_base) &&
+        (!VirtualQuery(&scene::g_base, &here, sizeof here) || site.AllocationBase != here.AllocationBase))
+        return false;
+    return scene::g_renderer.enterCreate();
+}
+void LeaveCreate() noexcept { scene::g_renderer.leaveCreate(); }
+} // namespace perf::device_trace
 namespace perf::fleet {
 using namespace scene;
 static Tape* Now() { return recording && g_recorder->tape ? g_recorder->tape : nullptr; }
@@ -889,10 +1012,11 @@ void Hulls(int view, int cls, int level, int stages, uint32_t indices, bool inst
     g_recorder->Put(kCraftHulls).a = (uint32_t)t->craft_draws.size();
     t->craft_draws.push_back({view & 7, cls, level, stages, indices, instanced});
 }
-void Records(void* buffer, int view, const std::vector<int>& first, int room) {
+void Records(void* buffer, int view, const std::vector<int>& first, int room, uint32_t bytes) {
     Tape* t = Now();
     if (!t) return;
     Cmd& c = g_recorder->Put(kCraftRecords);
+    c.b = bytes;
     c.a = (uint32_t)t->flame_sets.size(), c.p = g_recorder->Keep((ID3D11Buffer*)buffer);
     t->flame_sets.push_back({view & 7, first, room});
 }
@@ -947,9 +1071,12 @@ int EffectiveRate(int native) noexcept {
     return t < g_moving_until ? std::max(hz, kMovingHz) : hz;
 }
 std::string Stats() {
-    char b[256];
-    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms retry=%u)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
-             (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000, g_failed ? 0u : g_delay.load());
+    char b[384];
+    snprintf(b, sizeof b, "scene_thread=%d(recording=%d systems=%d frames=%llu shown=%llu direct=%llu failed=%d told=%llu late=%llu/%.1fms retry=%u) append(cross=%llu split=%llu early=%llu)", (int)g_on.load(), (int)recording.load(), g_entered, (unsigned long long)g_frames,
+             (unsigned long long)g_shown.load(), (unsigned long long)g_direct, (int)g_failed.load(), (unsigned long long)g_renderer.told_n, (unsigned long long)g_renderer.waited_n, g_renderer.waited * 1000, g_failed ? 0u : g_delay.load(),
+             (unsigned long long)gpu_trace::appendCross.total.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::appendSplit.total.load(std::memory_order_relaxed),
+             (unsigned long long)gpu_trace::appendEarly.total.load(std::memory_order_relaxed));
     return b;
 }
 }  // namespace perf::scene

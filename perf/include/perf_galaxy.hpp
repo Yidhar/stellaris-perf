@@ -8,6 +8,7 @@ void Configure(uintptr_t base, bool requested, int hz, bool profile);
 // Native presentation thread only. Covers recorder setup and final playback too.
 bool BeforeScene() noexcept;
 void AfterScene() noexcept;
+void TrackIcons(uintptr_t base, bool on);
 void Service();
 void Drain();
 // Least source frames per second while there is input or the camera moves.

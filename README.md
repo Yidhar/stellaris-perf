@@ -607,8 +607,13 @@ installed and logs why.
   An overlay or recorder sees the pictures only if it hooks `Present1`, too: that is what the plugin's thread shows them with.
   Exclusive fullscreen is left to the game. On the galaxy map the module is not in place at all: `galaxy_decouple`
   has the map, `scene_thread` the systems, and each gives the device back before the other takes over.
-  If the graphics device is lost, the log gets the plugin's last 512 graphics steps with their times (`gpu_trace`), the
-  last known video memory use and the driver version: please attach it to a report.
+  On device loss `gpu_trace` logs separate histories of graphics operations (including compressed runs of successful
+  presents), recent memory samples and the driver version. Please attach the log to a report. Memory read after a loss
+  is not a reliable estimate of usage before it. A playback cursor is not the GPU's fault address.
+- **System icon motion** (`scene_icon_smooth=1`). Matched icon groups move with the interpolated view. The rows of a stack, including shield, armour and health bars, share one displacement.
+  The setting can be changed while playing. It needs `scene_thread`, not galaxy interpolation. Fixed windows and
+  hit testing stay at their native positions. During a quick pan a click can be tens of pixels off. New, unrecognized
+  or ambiguous icons stay at source-frame positions; motion cannot recover pixels already clipped at a screen edge.
 - **No repeated updates while paused** (`scene_pause_idle`, on by default, only with `scene_thread`). The main loop runs far
   more often than frames are handed over, and used to bring every ship, entity and particle up to date each time. While
   the game is paused, a pass without a frame leaves that to the next one, which makes up for the time. While it runs
@@ -749,6 +754,8 @@ clones.
 | `galaxy_pin_batch` | `1` | Batch the middle star-pin constant uploads on the decoupled galaxy map; preserve every draw. 0 native, 1 on (requires D3D11.1 constant offsets), 2 compare each row and native bindings without batching |
 | `galaxy_profile` | `0` | set to `1` for per-frame diagnostics in `logs/galaxy.csv`; turn off after testing |
 | `scene_thread` | `1` | the inside of systems drawn by a thread of the plugin at the display's rate: `0` the game draws, `1` on |
+| `scene_icon_smooth` | `1` | Move matched system icons, including stable stacks, with the interpolated camera and objects. Unmatched icons and fixed UI stay as drawn. Hit testing uses the latest source frame; fast motion can separate a click from what is shown. `0` off, `1` on. |
+| `scene_create_serial` | `0` | diagnostic: keep game-thread resource creation apart from scene playback; requires the resident device observer, may stall; not an established device-loss fix |
 | `scene_keyframe_hz` | `10` | with it, the game's own frames per second while nobody touches the view: `10`, `20`, `30` or `60`; other values use 10. At least 30 during input or camera movement |
 | `scene_pause_idle` | `1` | with it, while paused: ships, entities and particles updated only for frames that are drawn: `0` off, `1` on |
 | `system_exit_batch` | `1` | leaving a system: its objects taken out of the game's lists in one pass: `0` off, `1` on, `2` on with a full comparison |

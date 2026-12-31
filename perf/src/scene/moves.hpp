@@ -285,10 +285,11 @@ public:
             if (Dot(d, d) > height * height * 4 + 10000 || Dot(at.inv_view + 8, c.inv_view + 8) < .5f) moves_ = false;
         }
     }
+    bool Moving() const noexcept { return moves_; }
     void At(float a) {
         exact = !(moves_ && a < 1);
         if (moves_) Mix(from_, to_, a, now); else now = to_;
-        if (!exact) Invert(now.vp, inverse);
+        if (!exact && !Invert(now.vp, inverse)) exact = true, now = to_;
     }
     void Mark(Cmd& c) const {
         if (!key.good || c.a < 64 || c.stage & kBodiesIn) return;
@@ -302,17 +303,24 @@ public:
             const double d = zz * ww - zw * zw;
             if (!(d > 1e-12 * zz * ww)) return false;
             const float p = (float)((fz * ww - fw * zw) / d), q = (float)((fw * zz - fz * zw) / d);
+            if (!std::isfinite(p) || !std::isfinite(q)) return false;
             memcpy(&c.b, &p, 4), memcpy(&c.c, &q, 4);
             return true;
         }()) bits = 4;
         else if (c.a >= 80 && f[15] != 0 && std::abs(f[0]) + std::abs(f[4]) + std::abs(f[8]) > 0) {
             float m[16];
             Multiply(f, key.vp, m);
-            float w = 0;
-            for (int i = 0; i < 16; ++i) w = std::max(w, std::abs(m[i] - (i % 5 == 0)));
-            if (w < 2e-2f) bits = 2;
+            // Test each component positively: max(error, NaN) would silently
+            // accept packed colour words such as 0xffffffff as an inverse.
+            for (int i = 0; i < 16; ++i) if (!(std::abs(m[i] - (i % 5 == 0)) < 2e-2f)) return;
+            bits = 2;
         }
-        if (!bits) return;
+        if (!bits || !c.p) return;
+        // kWrite includes vertex/index uploads. Query only a candidate, never
+        // change geometry even when its prefix happens to match the camera.
+        D3D11_BUFFER_DESC desc{};
+        static_cast<ID3D11Buffer*>(c.p)->GetDesc(&desc);
+        if (!(desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER)) return;
         for (uint32_t k = 0; k < 5 && 64 + k * 16 + 12 <= c.a; ++k) {
             const float* v = f + 16 + k * 4;
             const float* mine[4] = {key.position, key.inv_view, key.inv_view + 4, key.inv_view + 8};

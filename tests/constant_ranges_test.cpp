@@ -101,7 +101,10 @@ static void Crafts(Recorder& c, Buffer& buffer, int first, int count, bool joine
     CHECK(v.total == first + count);
     v.buffer = &buffer;
     v.room = buffer.bytes;
-    f.Hulls({}, {0, 1, 0, 3, 6, joined}, {}, 1, nullptr, &c, pool);
+    gpu_trace::Counts counts{};
+    f.Hulls({}, {0, 1, 0, 3, 6, joined}, {}, 1, nullptr, &c, pool, {counts, 0});
+    CHECK(!counts.error && counts.discards == 1 && counts.discardBytes == buffer.bytes);
+    CHECK(counts.draws == (joined ? (count + 255) / 256 : count) && counts.cb1 == counts.draws * 2);
     f.Drop();
 }
 

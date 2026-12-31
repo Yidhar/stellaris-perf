@@ -160,7 +160,7 @@ struct Capture {
     }
     void abort() {
         if (writing >= 0) {
-            gpu_trace::Step("capture.abort", 0, writing);
+            gpu_trace::Step(gpu_trace::Track::Capture, "capture.abort", 0, writing);
             gpu->Reset();
             shared.slots[writing].state.store(0, std::memory_order_release);
             writing = -1;
@@ -215,7 +215,7 @@ struct Capture {
                         invalidate();
                     }
                 }
-                gpu_trace::Step(!current ? "capture.revoked" : rc ? "capture.gpu.reject" : "capture.ready",
+                gpu_trace::Step(gpu_trace::Track::Capture, !current ? "capture.revoked" : rc ? "capture.gpu.reject" : "capture.ready",
                                 rc, slot.serial);
                 r.reason = rc;
                 report(r);
@@ -416,7 +416,7 @@ struct Capture {
             if (pass == Pass::Sky)
                 s.sky = true;
             if (!gpu->World(writing, pass, d, chain, s.issue)) {
-                gpu_trace::Step("capture.world.reject", s.issue.hr, s.issue.key());
+                gpu_trace::Step(gpu_trace::Track::Capture, "capture.world.reject", s.issue.hr, s.issue.key());
                 s.bad |= WorldFailed;
                 return;
             }
@@ -507,7 +507,7 @@ struct Capture {
         }
         scene = {};
         scene.wait = wait;
-        gpu_trace::Step("capture.begin", 0, writing);
+        gpu_trace::Step(gpu_trace::Track::Capture, "capture.begin", 0, writing);
         if (!gpu->Begin(writing))
             scene.bad |= Device;
     }
@@ -547,7 +547,7 @@ struct Capture {
         auto& row = readings[writing];
         row = {end,   s.work + end - t,    s.wait + end - t, serial, shared.rate,
                s.bad, int(shared.visible), s.groups,         s.hud};
-        gpu_trace::Step(s.bad ? "capture.reject" : "capture.sealed", s.bad, serial);
+        gpu_trace::Step(gpu_trace::Track::Capture, s.bad ? "capture.reject" : "capture.sealed", s.bad, serial);
         gpu->Reset();
         // A rejected graph is a per-frame fallback, not proof of device
         // removal. Persistent capture failures need a fresh producer.

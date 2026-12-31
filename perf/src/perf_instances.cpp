@@ -1,3 +1,5 @@
+#include "perf_gpu_trace.hpp"
+#include "scene/tiled.hpp"
 #include "perf_instances.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_fault.hpp"
@@ -80,7 +82,10 @@ bool MakeVsHook(Address device, Address program, const char* s, Address x) {
 }
 bool MakePsHook(Address device, Address program, const char* s, Address x) {
     const bool made = g_make_ps(device, program, s, x);
-    if (made) Keep(program, sdk::rt::MeshProgram_pixel, s);
+    if (made) {
+        Keep(program, sdk::rt::MeshProgram_pixel, s);
+        if (s) scene::tiled::Tag(At<ID3D11PixelShader*>(program, sdk::rt::MeshProgram_pixel), s);
+    }
     return made;
 }
 Text TextOf(Address shader) {
@@ -397,9 +402,12 @@ bool MakeShaderFrom(const std::string& source, bool pixel, UINT flags, Shader** 
     if (fault::On(fault::kShader)) return why = "refused for the test", false;
     std::vector<uint8_t> code;
     if (Shaders().Load(source, pixel, flags, code) && SUCCEEDED(make(code.data(), code.size(), out))) return cached = true;
+    gpu_trace::Step(gpu_trace::Track::Compile, pixel ? "mesh.compile.ps" : "mesh.compile.vs");
     ID3DBlob* b = shaders::build(source, pixel, flags, why);
     if (!b) return false;
-    const bool made = SUCCEEDED(make(b->GetBufferPointer(), b->GetBufferSize(), out));
+    const HRESULT hr = make(b->GetBufferPointer(), b->GetBufferSize(), out);
+    gpu_trace::Step(gpu_trace::Track::Compile, pixel ? "mesh.create.ps" : "mesh.create.vs", hr, b->GetBufferSize());
+    const bool made = SUCCEEDED(hr);
     if (made) Shaders().Store(source, pixel, flags, b->GetBufferPointer(), b->GetBufferSize());
     else why = "the driver refused it";
     b->Release();
@@ -407,6 +415,7 @@ bool MakeShaderFrom(const std::string& source, bool pixel, UINT flags, Shader** 
 }
 DWORD WINAPI Build(void* p) {
     Job* j = (Job*)p;
+    gpu_trace::Step(gpu_trace::Track::Compile, "mesh.pair.begin");
     std::string why;
     bool cached_vs = false, cached_ps = false;
     const ULONGLONG t = GetTickCount64();
@@ -414,10 +423,12 @@ DWORD WINAPI Build(void* p) {
                     MakeShaderFrom(j->vs, false, j->flags, &j->to->vs, [&](const void* c, size_t n, ID3D11VertexShader** o) { return j->device->CreateVertexShader(c, n, nullptr, o); }, cached_vs, why) &&
                     !g_stop &&
                     MakeShaderFrom(j->ps, true, j->flags, &j->to->ps, [&](const void* c, size_t n, ID3D11PixelShader** o) { return j->device->CreatePixelShader(c, n, nullptr, o); }, cached_ps, why);
+    gpu_trace::Step(gpu_trace::Track::Compile, "mesh.pair.end", ok ? S_OK : E_FAIL, cached_vs + 2u * cached_ps);
     (ok ? g_total.ready : g_total.refused)++;
     if (!ok && !g_stop) state::Note(state::Id::MeshPair, state::Level::Partial, "shader_build");
     if (ok) (cached_vs && cached_ps ? g_total.cached : g_total.compiled)++;
     Log("mesh_instances: shader pair %s after %llu ms%s%s", ok ? cached_vs && cached_ps ? "read from disk" : "compiled" : "stays the engine's", GetTickCount64() - t, why.empty() ? "" : ": ", why.c_str());
+    if (ok) scene::tiled::Tag(j->to->ps, j->ps);
     j->to->state.store(ok ? kReady : kRefused, std::memory_order_release);
     j->device->Release();
     delete j;
@@ -555,7 +566,7 @@ bool Device(Address self) {
             if (g_large) g_large->Release();
             g_large = nullptr, g_large_bytes = 0;
         }
-        if (new_generation) ++g_devices;
+        if (new_generation) gpu_trace::Step(gpu_trace::Track::Device, "mesh.device", 0, ++g_devices);
     }
     if (!real) return false;
     if (!g_offsets) {
@@ -582,7 +593,9 @@ bool Room(UINT bytes) {
     D3D11_BUFFER_DESC d{};
     d.ByteWidth = g_large_bytes = (bytes + bytes / 4 + 0xffff) & ~0xffffu;
     d.Usage = D3D11_USAGE_DYNAMIC, d.BindFlags = D3D11_BIND_CONSTANT_BUFFER, d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (SUCCEEDED(g_device->CreateBuffer(&d, nullptr, &g_large))) return true;
+    const HRESULT hr = g_device->CreateBuffer(&d, nullptr, &g_large);
+    gpu_trace::Step(gpu_trace::Track::Device, "mesh.constants", hr, d.ByteWidth);
+    if (SUCCEEDED(hr)) return true;
     g_large = nullptr, g_large_bytes = 0;
     return false;
 }
@@ -863,7 +876,9 @@ void OnAppUpdate(bool needed) {
     }
     LARGE_INTEGER f, a, b;
     QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a);
+    gpu_trace::Step("mesh.reload.begin", 0, n);
     ((void (*)(Address, Address))(g_base + sdk::fn::Mesh_ReloadEffects))(self, device);
+    gpu_trace::Step("mesh.reload.end", 0, g_text_serial.load() - before);
     QueryPerformanceCounter(&b);
     const unsigned made = g_text_serial.load() - before;
     Log("mesh_instances: the plugin came late, the game made its shaders again: %u of %d texts read, %.0f ms", made, 2 * n, 1000. * (b.QuadPart - a.QuadPart) / f.QuadPart);

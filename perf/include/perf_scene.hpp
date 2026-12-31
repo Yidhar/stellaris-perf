@@ -16,7 +16,7 @@
 // Temporary pressure and presentation failures return the context and retry after a delay. Structural errors
 // (foreign context access, playback exceptions, persistent readback) still require an explicit off/on cycle.
 namespace perf::scene {
-void Configure(uintptr_t base, bool on, bool pause_idle, int hz);
+void Configure(uintptr_t base, bool on, bool pause_idle, int hz, bool serialize);
 // Mark the first bind of each rewritten program per context handoff.
 void Rewritten(unsigned& last, bool exhaust, void* shader) noexcept;
 void OnAppUpdate();                 // the game's thread, no picture being drawn
@@ -25,6 +25,12 @@ void* Real(void* p);                // the engine's own context or swap chain be
 extern std::atomic<bool> recording, pause_idle;
 inline bool Recording() { return recording.load(std::memory_order_relaxed); }
 inline bool PauseIdle() { return pause_idle.load(std::memory_order_relaxed); }
+bool BeginColumns() noexcept;
+void Column(uintptr_t sorted) noexcept;
+void IconRoots(uintptr_t manager) noexcept;
+uint16_t IconGroup(uintptr_t object) noexcept;
+inline std::atomic<unsigned> iconRevision{};
+inline thread_local uint16_t iconTag = 0;
 bool Wanted();                      // the option is on, whatever is in view
 
 // The game's thread, while a frame is recorded; `data` was got by Map just now.

@@ -1,3 +1,4 @@
+#include "perf_gpu_trace.hpp"
 #include "perf_exhaust.hpp"
 #include "perf_exhaust_retry.hpp"
 #include "perf_scene.hpp"
@@ -473,6 +474,7 @@ std::atomic<int> g_workers{0};
 std::atomic<bool> g_stop{false};
 
 void Compile(Program& p) {
+    gpu_trace::Step(gpu_trace::Track::Compile, "exhaust.compile.begin");
     std::string t, why;
     bool cached = false;
     const UINT flags = (UINT)At<int>(g_base, sdk::glob::Mesh_CompileFlags);
@@ -490,6 +492,7 @@ void Compile(Program& p) {
     const bool ok = why.empty();
     if (ok) ++g_total.shaders, g_total.cached += cached;
     p.why = why;   // told only if a flame is drawn with it: the engine has particle shaders of other forms
+    gpu_trace::Step(gpu_trace::Track::Compile, "exhaust.compile.end", ok ? S_OK : E_FAIL, cached);
     p.state.store(ok ? 1 : 2, std::memory_order_release);
 }
 DWORD WINAPI Work(void*) {
@@ -542,7 +545,10 @@ void DropCard() {
 }
 bool Make(const D3D11_BUFFER_DESC& b, const void* data, ID3D11Buffer** to) {
     const D3D11_SUBRESOURCE_DATA i{data};
-    return !fault::On(fault::kBuffer) && SUCCEEDED(g_device->CreateBuffer(&b, data ? &i : nullptr, to));
+    if (fault::On(fault::kBuffer)) return false;
+    const HRESULT hr = g_device->CreateBuffer(&b, data ? &i : nullptr, to);
+    gpu_trace::Step(gpu_trace::Track::Device, "exhaust.buffer", hr, b.ByteWidth);
+    return SUCCEEDED(hr);
 }
 bool Put(ID3D11Buffer* b, const void* data, size_t bytes, bool crafts = false) {
     D3D11_MAPPED_SUBRESOURCE m;
@@ -580,7 +586,7 @@ bool Card(ID3D11DeviceContext* c, const std::vector<Record>& records, int serial
         if (FAILED(g_device->CreateShaderResourceView(g_records, nullptr, &g_records_view))) return FreeRecords(), false;
         g_records_room = room;
     }
-    if (promised) fleet::Records(g_records, view, *firsts, promised);
+    if (promised) fleet::Records(g_records, view, *firsts, promised, g_records_room * UINT(sizeof(Record)));
     else if (!Put(g_records, records.data(), records.size() * sizeof(Record), true)) return false;
     g_uploaded = serial;
     return true;
@@ -875,7 +881,11 @@ void Layer(int view, Address kind, Address renderer, unsigned layer) {
     }
     const int state = p ? p->state.load(std::memory_order_acquire) : 2;
     if (!state) { Add(g_total.missed, 1); return; }   // still compiling
-    if (state == 1 && !p->shader && FAILED(g_device->CreateVertexShader(p->code.data(), p->code.size(), nullptr, &p->shader))) p->shader = nullptr;
+    if (state == 1 && !p->shader) {
+        const HRESULT hr = g_device->CreateVertexShader(p->code.data(), p->code.size(), nullptr, &p->shader);
+        gpu_trace::Step(gpu_trace::Track::Device, "exhaust.shader", hr, p->code.size());
+        if (FAILED(hr)) p->shader = nullptr;
+    }
     if (!p && !instances::Seen(bound.shader)) instances::Missed();
     const bool nonAdditive = p && state == 1 && p->shader && !Added(c);
     const std::string why = !p ? "its shader is not known" : state != 1 ? "its shader: " + p->why : !p->shader ? "the driver refuses its shader" : nonAdditive ? recovery::kNonAdditive.text : "";

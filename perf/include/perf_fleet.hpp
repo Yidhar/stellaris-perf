@@ -63,7 +63,7 @@ uint64_t LookOf(uintptr_t mesh, unsigned char* element);   // instances: all the
 void Carry(Frame* f);               // the crafts of this frame; the newest counts
 void See(const Look& look);
 void Hulls(int view, int cls, int level, int stages, uint32_t indices, bool instanced);
-void Records(void* buffer, int view, const std::vector<int>& first, int room);   // each set's records begin at first[set]
+void Records(void* buffer, int view, const std::vector<int>& first, int room, uint32_t bytes);   // each set's records begin at first[set]
 void FlameDraw(int view, int set, uint32_t indices);
 void Trails();
 }  // namespace perf::fleet

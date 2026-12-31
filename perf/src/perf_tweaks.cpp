@@ -1933,8 +1933,9 @@ void Apply(const Settings& s) {
     writer::SetEnabled(s.save_fast_writer);
     render::SetRate(s.render_rate);
     galaxy::pins::Configure(s.galaxy_decouple ? s.galaxy_pin_batch : 0);
+    galaxy::TrackIcons(g_base, s.scene_thread && s.scene_icon_smooth);
     galaxy::Configure(g_base, s.galaxy_decouple, s.galaxy_keyframe_hz, s.galaxy_profile);
-    scene::Configure(g_base, s.scene_thread, s.scene_pause_idle, s.scene_keyframe_hz);
+    scene::Configure(g_base, s.scene_thread, s.scene_pause_idle, s.scene_keyframe_hz, s.scene_create_serial);
     walks::Apply(s.frame_tree_prefetch);
     view::Apply(s.system_exit_batch);
     trails::Apply(s.craft_trail_batch);
@@ -2016,12 +2017,12 @@ bool SetUserSettings(const Settings& s) {
         "fleet_manager_reinforce_ms=%d flag_simd=%d flag_expiry_skip=%d ship_parallel_chunk=%d modifier_flush=%d "
         "profile=%d ui_power_cache=%d tooltip_cache=%d tooltip_cache_ms=%d fleet_upgrade_cache=%d cursor_path_cache=%d "
         "latest_design_cache=%d design_upkeep_once=%d startup_log_linear=%d startup_file_cache=%d startup_lookup_hash=%d "
-        "startup_script_reader=%d render_rate=%d tick_render_fps=%d render_cap_between_ticks=%d",
+        "startup_script_reader=%d render_rate=%d tick_render_fps=%d render_cap_between_ticks=%d scene_icon_smooth=%d",
         s.frame_smoothing, (int)s.opinion_cache, s.rule_cache, (int)s.fleet_manager_cache,
         s.fleet_manager_reinforce_ms, s.flag_simd, (int)s.flag_expiry_skip, s.ship_parallel_chunk,
         s.modifier_flush, (int)s.profile, (int)s.ui_power_cache, s.tooltip_cache, s.tooltip_cache_ms, s.fleet_upgrade_cache,
         s.cursor_path_cache, s.latest_design_cache, s.design_upkeep_once, s.startup_log_linear, s.startup_file_cache,
-        s.startup_lookup_hash, s.startup_script_reader, s.render_rate, s.tick_render_fps, (int)s.render_cap_between_ticks);
+        s.startup_lookup_hash, s.startup_script_reader, s.render_rate, s.tick_render_fps, (int)s.render_cap_between_ticks, int(s.scene_icon_smooth));
     return true;
 }
 

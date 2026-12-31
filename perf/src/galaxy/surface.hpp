@@ -109,6 +109,7 @@ class Surface {
         if (latency) CloseHandle(latency);
         if (timer) CloseHandle(timer);
         swap.Reset();
+        if (ctx) ctx->Flush(); // dispatch deferred D3D releases after dropping the composition chain
         ctx.Reset();
         if (dev) {
             gpu_trace::Step("display.destroy");
@@ -271,10 +272,10 @@ class Surface {
     }
 
     HRESULT present() {
-        gpu_trace::Step("display.present1.enter");
+        gpu_trace::PresentBegin(gpu_trace::Role::Display);
         HRESULT hr = fault::On(fault::kOccluded) ? DXGI_STATUS_OCCLUDED :
                      fault::On(fault::kTransientPresent) ? E_FAIL : SubmitDisplay(swap.Get());
-        gpu_trace::Step("display.present1.exit", hr);
+        gpu_trace::PresentEnd(gpu_trace::Role::Display, hr);
         if (hr == S_OK)
             submitted = true;
         else if (hr != DXGI_ERROR_WAS_STILL_DRAWING && hr != DXGI_STATUS_OCCLUDED)

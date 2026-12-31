@@ -203,6 +203,8 @@ perf::Settings ReadIni(const std::wstring& path) {
     if (s.galaxy_keyframe_hz != 20 && s.galaxy_keyframe_hz != 30 && s.galaxy_keyframe_hz != 60) s.galaxy_keyframe_hz = 10;
     s.galaxy_profile = GetPrivateProfileIntW(L"perf", L"galaxy_profile", 0, p) == 1;
     s.galaxy_pin_batch = GetPrivateProfileIntW(L"perf", L"galaxy_pin_batch", 1, p);
+    s.scene_create_serial = GetPrivateProfileIntW(L"perf", L"scene_create_serial", 0, p) == 1;
+    s.scene_icon_smooth = GetPrivateProfileIntW(L"perf", L"scene_icon_smooth", 1, p) == 1;
     s.scene_thread = GetPrivateProfileIntW(L"perf", L"scene_thread", 1, p) == 1;
     s.scene_pause_idle = GetPrivateProfileIntW(L"perf", L"scene_pause_idle", 1, p) == 1;
     s.scene_keyframe_hz = GetPrivateProfileIntW(L"perf", L"scene_keyframe_hz", 10, p);

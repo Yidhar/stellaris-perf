@@ -75,7 +75,7 @@ public:
 
 // Every object a frame names, held once.
 class Held {
-    struct Slot { IUnknown* p; uint32_t stamp, bytes, written; };
+    struct Slot { IUnknown* p; uint32_t stamp, bytes, written; bool constant; uint8_t binds; uint16_t first; };
     std::vector<Slot> slots_ = std::vector<Slot>(1 << 12);
     std::vector<IUnknown*> list_;
     uint32_t stamp_ = 1;
@@ -95,11 +95,32 @@ class Held {
             if (list_.size() * 2 > slots_.size()) Grow(), s = At(slots_, p, stamp_);
             p->AddRef();
             list_.push_back(p);
-            *s = {p, stamp_, 0, 0};
+            *s = {p, stamp_, 0, 0, false};
         }
         return *s;
     }
 public:
+    bool Constant(IUnknown* p) const {
+        const auto* s = At(slots_, p, stamp_);
+        return s->stamp == stamp_ && s->constant;
+    }
+    void Constant(IUnknown* p, bool flag) { Of(p).constant = flag; }
+    // A conservative lower bound on the first bind/copy command, in
+    // existing slot padding. Zero if the first contact was a Map/Update.
+    void Bound(IUnknown* p, const std::vector<Cmd>& commands) {
+        auto& s = Of(p);
+        if (!s.bytes && s.binds != UINT8_MAX) {
+            if (!s.binds) s.first = uint16_t(std::min<size_t>(commands.size()+1, UINT16_MAX));
+            ++s.binds;
+        }
+    }
+    uint16_t TakeFirst(IUnknown* p, unsigned& binds) {
+        auto& s = Of(p);
+        binds = s.binds;
+        const auto first = s.first;
+        s.first = 0;
+        return first;
+    }
     uint32_t& Add(IUnknown* p) { return Of(p).bytes; }           // a buffer's size, looked up once per frame
     uint32_t& Written(IUnknown* p) { return Of(p).written; }     // 1 + the command that wrote it last
     void Drop() {
@@ -127,7 +148,31 @@ struct Piece { uint64_t key; int start, n; };   // a craft's trail: n vertices f
 struct CraftDraw { int view, cls, level, stages; uint32_t indices; bool instanced; };
 struct FlameSets { int view; std::vector<int> first; int room; };   // where each set's records begin in the buffer
 
+namespace icons {
+constexpr unsigned Max = 512;
+struct Point { float x, y, z; };
+struct Anchor {
+    uint64_t id;
+    Point p;
+    float x, y;
+    int dx, dy;
+    bool drawn;
+    unsigned short row = 0, count = 1;
+    float left = 0, top = 0, w = 0, h = 0; // engine's own row bounds, not a GUI bounding-box guess
+    float weight = 0;
+    float sx = 0, sy = 0; // centre X and row Y from the unrounded stack placement
+};
+struct Batch {
+    Anchor groups[Max];
+    unsigned n = 0, revision = 0;
+    float w = 0, h = 0;
+    bool bad = false, tagged = false;
+    void Clear() { n = 0; w = h = 0; bad = tagged = false; }
+};
+}
+
 struct Tape {
+    icons::Batch icons;
     fleet::Frame* crafts = nullptr;
     fleet::Look looks[8];
     std::vector<CraftDraw> craft_draws;
@@ -145,6 +190,7 @@ struct Tape {
     void Clear() {
         if (crafts) crafts->refs.fetch_sub(1), crafts = nullptr;
         craft_draws.clear(), flame_sets.clear();
+        icons.Clear();
         cmds.clear(), bodies.clear(), pieces.clear(), memory.Reset(), held.Drop();
         camera = {}, played = 0, direct = 0, present = false;
     }

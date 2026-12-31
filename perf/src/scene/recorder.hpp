@@ -1,10 +1,12 @@
 #pragma once
+#include "perf_gpu_trace.hpp"
 // Stands in for the engine's immediate context. While it records, no call reaches Direct3D: the main thread writes
 // commands and data into a Tape. What cannot be recorded (reading back) goes through Sync(): the scene thread first
 // plays what there is, then the call is made on the real context.
 #include "tape.hpp"
 #include <algorithm>
 #include <unordered_map>
+#include <type_traits>
 
 namespace perf::scene {
 
@@ -86,7 +88,13 @@ public:
         memcpy(q, p, n * sizeof(T));
         return q;
     }
-    template <class T> T* Keep(T* p) { if (p) tape->held.Add(p); return p; }
+    template <class T> T* Keep(T* p) {
+        if (!p) return p;
+        if constexpr (std::is_same_v<T, ID3D11Buffer> || std::is_same_v<T, ID3D11Resource>)
+            tape->held.Bound(p, tape->cmds);
+        else tape->held.Add(p);
+        return p;
+    }
     template <class T> T** KeepAll(T* const* p, UINT n) {
         T** q = (T**)tape->memory.Get(std::max(1u, n) * sizeof(T*));
         for (UINT i = 0; i < n; ++i) q[i] = p ? Keep(p[i]) : nullptr;
@@ -100,6 +108,7 @@ public:
         if (d != D3D11_RESOURCE_DIMENSION_BUFFER) return b = ~0u, 0;
         D3D11_BUFFER_DESC x;
         ((ID3D11Buffer*)r)->GetDesc(&x);
+        if (x.BindFlags & D3D11_BIND_CONSTANT_BUFFER) tape->held.Constant(r, true);
         return b = x.ByteWidth;
     }
 
@@ -191,11 +200,38 @@ public:
     STAGE(CS, ID3D11ComputeShader)
 #undef STAGE
 
+    // A transient address for an identity comparison only. The engine owns
+    // the swap chain up to Off; the tape never dereferences this pointer.
+    ID3D11Resource* screen = nullptr;
+    ID3D11RenderTargetView* screenView = nullptr;
+    uint16_t Icon() {
+        auto& z = tape->icons;
+        const auto tag = iconTag;
+        if (!tag || tag > z.n || z.bad) return 0;
+        const auto& v = now.vp[0];
+        if (!screen || !now.rtv[0] || now.vps != 1 || now.scs > 1 || v.TopLeftX || v.TopLeftY ||
+            v.Width != z.w || v.Height != z.h) {
+            z.groups[tag-1].id = 0; // reject the whole group, including earlier draws
+            return 0;
+        }
+        for (unsigned i=1; i<8; ++i)
+            if (now.rtv[i]) { z.groups[tag-1].id = 0; return 0; }
+        if (now.rtv[0] != screenView) {
+            ID3D11Resource* output = nullptr;
+            now.rtv[0]->GetResource(&output);
+            if (output) output->Release();
+            if (output != screen) { z.groups[tag-1].id = 0; return 0; }
+            screenView = now.rtv[0];  // tape holds this view until the end of the frame
+        }
+        z.groups[tag-1].drawn = z.tagged = true;
+        return tag;
+    }
+
     // draws
-    void STDMETHODCALLTYPE Draw(UINT n, UINT s) override { PASS(Draw(n, s)); Cmd& c = Put(kDraw); c.a = n, c.b = s; }
-    void STDMETHODCALLTYPE DrawIndexed(UINT n, UINT s, INT b) override { PASS(DrawIndexed(n, s, b)); Cmd& c = Put(kDrawIndexed); c.a = n, c.b = s, c.c = (UINT)b; }
-    void STDMETHODCALLTYPE DrawInstanced(UINT n, UINT i, UINT s, UINT si) override { PASS(DrawInstanced(n, i, s, si)); Cmd& c = Put(kDrawInstanced); c.a = n, c.b = i, c.c = s, c.d = si; }
-    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT n, UINT i, UINT s, INT b, UINT si) override { PASS(DrawIndexedInstanced(n, i, s, b, si)); Cmd& c = Put(kDrawIndexedInstanced); c.a = n, c.b = i, c.c = s, c.d = (UINT)b, c.e = si; }
+    void STDMETHODCALLTYPE Draw(UINT n, UINT s) override { PASS(Draw(n, s)); Cmd& c = Put(kDraw, Icon()); c.a = n, c.b = s; }
+    void STDMETHODCALLTYPE DrawIndexed(UINT n, UINT s, INT b) override { PASS(DrawIndexed(n, s, b)); Cmd& c = Put(kDrawIndexed, Icon()); c.a = n, c.b = s, c.c = (UINT)b; }
+    void STDMETHODCALLTYPE DrawInstanced(UINT n, UINT i, UINT s, UINT si) override { PASS(DrawInstanced(n, i, s, si)); Cmd& c = Put(kDrawInstanced, Icon()); c.a = n, c.b = i, c.c = s, c.d = si; }
+    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT n, UINT i, UINT s, INT b, UINT si) override { PASS(DrawIndexedInstanced(n, i, s, b, si)); Cmd& c = Put(kDrawIndexedInstanced, Icon()); c.a = n, c.b = i, c.c = s, c.d = (UINT)b, c.e = si; }
     void STDMETHODCALLTYPE DrawAuto() override { PASS(DrawAuto()); Put(kDrawAuto); }
     void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer* b, UINT o) override { PASS(DrawIndexedInstancedIndirect(b, o)); Once("indirect draw", [&] { real->DrawIndexedInstancedIndirect(b, o); }); }
     void STDMETHODCALLTYPE DrawInstancedIndirect(ID3D11Buffer* b, UINT o) override { PASS(DrawInstancedIndirect(b, o)); Once("indirect draw", [&] { real->DrawInstancedIndirect(b, o); }); }
@@ -221,13 +257,73 @@ public:
         if (at) tape->cmds[at - 1].stage |= kRewritten;
         at = (uint32_t)tape->cmds.size() + 1;
     }
-    ID3D11Resource* mapped = nullptr;   // on the real context
-    struct Added { void* data = nullptr; uint64_t serial = 0; };   // buffers that are written piece by piece: where the last contents are
+    // Each real Map owns one level of Sync until that exact subresource is
+    // unmapped. Transfers can overlap and Unmap need not follow stack order.
+    struct Mapping { ID3D11Resource* resource; UINT sub; };
+    std::vector<Mapping> mapped;
+    struct Added { void* data = nullptr; uint64_t serial = 0; size_t syncSeen = 0; };   // buffers that are written piece by piece: where the last contents are
     std::unordered_map<ID3D11Resource*, Added> added;
+    // Check only a buffer referenced before its first Map. No draw-time
+    // bookkeeping. Bound across a draw is evidence, not shader reflection.
+    // Stop at the FIRST write, including a copy destination. A copy source
+    // is an explicit read (including partial readbacks used by bench).
+    size_t BeforeAppend(ID3D11Resource* r, UINT bytes, size_t written, uint16_t first, unsigned left) const {
+        bool read = false;
+        if (first) {
+            uint32_t vb = 0, cb[CS]{};
+            // A saturated count means we cannot stop on the last unbind.
+            if (left == UINT8_MAX) left = UINT_MAX;
+            auto any = [&] {
+                if (vb) return true;
+                for (auto m : cb) if (m) return true;
+                return false;
+            };
+            bool ib = false;
+            // Bind may Keep before OR after Put. Saturation only backs up
+            // the start; it never skips the resource's first appearance.
+            const size_t end = written ? written : tape->cmds.size();
+            for (size_t i = first > 1 ? first-2 : 0; i < end; ++i) {
+                const auto& c = tape->cmds[i];
+                if (c.op == kWrite || c.op == kUpdate) {
+                    if (c.p == r) break;
+                } else if (c.op == kCopy || c.op == kCopyRegion) {
+                    auto** p = c.op == kCopyRegion ? static_cast<void**>(c.p) : nullptr;
+                    if ((p ? p[1] : c.q) == r) { read = true; --left; }
+                    if ((p ? p[0] : c.p) == r) {
+                        // A later Map/Update, if present, is still the
+                        // relevant recorded upload for the Sync check.
+                        if (!written) written = i+1;
+                        break;
+                    }
+                } else if (c.op == kClearState) {
+                    vb = 0; ib = false; memset(cb, 0, sizeof cb);
+                } else if (c.op == kIndex) { ib = c.p == r; if (ib) --left; }
+                else if (c.op == kVertex || ((c.op == kConstants || c.op == kConstants1) && c.stage < CS)) {
+                    auto& mask = c.op == kVertex ? vb : cb[c.stage];
+                    const auto limit = c.op == kVertex ? Bound::kVertexSlots : 14u;
+                    for (UINT j = 0; j < c.b && c.a < limit && j < limit-c.a; ++j) {
+                        const auto bit = 1u << (c.a+j);
+                        auto* b = c.b == 1 && c.op != kConstants1 ? c.p : static_cast<void**>(c.p)[j];
+                        if (b == r) { mask |= bit; --left; }
+                        else mask &= ~bit;
+                    }
+                } else if (c.op >= kDraw && c.op <= kDrawAuto) {
+                    if (c.op != kDrawAuto && !c.a) continue;
+                    if ((c.op == kDrawInstanced || c.op == kDrawIndexedInstanced) && !c.b) continue;
+                    if (any() || (ib && (c.op == kDrawIndexed || c.op == kDrawIndexedInstanced))) read = true;
+                }
+                if (read && (written || !left)) break;
+                if (!left && !ib && !any()) break;
+            }
+        }
+        if (!written) gpu_trace::appendCross.Hit(tape->serial, bytes);
+        if (read) gpu_trace::appendEarly.Hit(tape->serial, bytes);
+        return written;
+    }
     void Written(ID3D11Resource* r, void* q, UINT bytes, D3D11_MAPPED_SUBRESOURCE* m) {
         Again(r);
         Cmd& c = Put(kWrite, again ? kRewritten : 0);
-        c.p = r, c.q = q, c.a = bytes;
+        c.p = r, c.q = q, c.a = c.d = bytes;   // Used can trim a; d remains the mapped buffer's full size
         m->pData = q, m->RowPitch = m->DepthPitch = bytes;
     }
     HRESULT STDMETHODCALLTYPE Map(ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m) override {
@@ -243,27 +339,48 @@ public:
             // the frame more is added behind. So all of it goes into one piece of memory: the first write, played before
             // anything is drawn, brings everything.
             Added& a = added[r];
+            const auto written = tape->held.Written(r);  // one-based, zero if none yet
+            unsigned binds;
+            const auto first = tape->held.TakeFirst(r, binds);
+            const size_t prior = (!written || first) ? BeforeAppend(r, bytes, written, first, binds) : written;
+            // A single would-be split per played prefix, even if several
+            // subsequent Maps return this very same CPU allocation.
+            if (prior && prior <= tape->played &&
+                (a.serial != tape->serial || a.syncSeen != tape->played)) {
+                gpu_trace::appendSplit.Hit(tape->serial, bytes);
+                a.syncSeen = tape->played;
+            }
             if (a.serial == tape->serial) { m->pData = a.data, m->RowPitch = m->DepthPitch = bytes; return S_OK; }
             void* q = tape->memory.Get(bytes);
-            if (const uint32_t at = tape->held.Written(r))   // the first time it is seen: written anew in this frame before
+            if (const uint32_t at = written)   // the first time it is seen: written anew in this frame before
                 if (const Cmd& c = tape->cmds[at - 1]; c.op == kWrite) memcpy(q, c.q, std::min(c.a, bytes));
             a = {q, tape->serial};
             return Written(r, q, bytes, m), S_OK;
         }
         // the real thing, held open until Unmap
+        try { mapped.push_back({r, sub}); }
+        catch (const std::bad_alloc&) { return E_OUTOFMEMORY; } // before borrowing the context
         ++tape->direct;
         host->Note(bytes ? "a buffer is mapped to be read" : "a texture is mapped");
         host->Sync();
         const HRESULT hr = real->Map(r, sub, type, flags, m);
-        if (SUCCEEDED(hr)) mapped = r;
-        else host->SyncDone();
+        if (FAILED(hr)) mapped.pop_back(), host->SyncDone();
         return hr;
     }
     void STDMETHODCALLTYPE Unmap(ID3D11Resource* r, UINT sub) override {
         PASS(Unmap(r, sub));
-        if (mapped != r) return;
-        real->Unmap(r, sub), mapped = nullptr;
-        host->SyncDone();
+        if (!tape->cmds.empty()) {
+            const Cmd& c = tape->cmds.back();
+            if (c.op == kWrite && c.p == r && tape->held.Constant(r))
+                gpu_trace::CheckConstants(c.q, c.a, tape->serial);
+        }
+        for (Mapping& m : mapped) if (m.resource == r && m.sub == sub) {
+            real->Unmap(r, sub);
+            m = mapped.back();
+            mapped.pop_back();
+            host->SyncDone();
+            return;
+        }
     }
     static UINT PixelBytes(DXGI_FORMAT f, bool& block);
     void Update(ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* data, UINT row, UINT slice) {
@@ -288,6 +405,7 @@ public:
         Again(r);
         Cmd& c = Put(kUpdate, again ? kRewritten : 0);
         c.p = r, c.q = q, c.a = sub, c.b = row, c.c = slice, c.d = (UINT)n;
+        if (bytes && tape->held.Constant(r)) gpu_trace::CheckConstants(q, c.d, tape->serial);
         if (box) {
             Cmd x = c;
             D3D11_BOX* o = (D3D11_BOX*)tape->memory.Get(sizeof(D3D11_BOX) + 8);
@@ -329,8 +447,38 @@ public:
     }
     void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer* b, DXGI_FORMAT f, UINT o) override { PASS(IASetIndexBuffer(b, f, o)); now.ib = b, now.ib_format = f, now.ib_offset = o; Cmd& c = Put(kIndex); c.p = Keep(b), c.a = f, c.b = o; }
     void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY t) override { PASS(IASetPrimitiveTopology(t)); now.topology = t; Put(kTopology).a = t; }
+    // OMSetRenderTargets implicitly unbinds overlapping inputs (#9/#7).
+    // Mirror just the observed scene PS t0 case; do not clear other mips
+    // or inject an extra command. Playback performs the actual unbind.
+    static bool Overlaps2D(ID3D11ShaderResourceView* srv, UINT n, ID3D11RenderTargetView* const* v) {
+        ID3D11Resource* in = nullptr;
+        srv->GetResource(&in);
+        if (!in) return false;
+        bool overlap = false;
+        for (UINT i = 0; i < n && !overlap; ++i) if (v[i]) {
+            ID3D11Resource* out = nullptr;
+            v[i]->GetResource(&out);
+            if (!out) continue;
+            const bool same = in == out;
+            out->Release();
+            if (!same) continue;
+            D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+            D3D11_RENDER_TARGET_VIEW_DESC r{};
+            srv->GetDesc(&s);
+            v[i]->GetDesc(&r);
+            if (s.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D && r.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) {
+                const UINT first = s.Texture2D.MostDetailedMip, mip = r.Texture2D.MipSlice;
+                overlap = mip >= first && mip - first < s.Texture2D.MipLevels;
+            } else if (s.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS && r.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS)
+                overlap = true;
+        }
+        in->Release();
+        return overlap;
+    }
     void STDMETHODCALLTYPE OMSetRenderTargets(UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) override {
         PASS(OMSetRenderTargets(n, v, d));
+        auto& t0 = now.s[PS].srv[0];
+        if (t0 && n && v && Overlaps2D(t0, n, v)) t0 = nullptr;
         for (UINT i = 0; i < 8; ++i) now.rtv[i] = i < n && v ? v[i] : nullptr;
         now.dsv = d;
         void* q = KeepAll(v, n);

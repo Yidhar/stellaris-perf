@@ -448,9 +448,10 @@ class Producer final : public Gpu {
         if (tick >= nextBudgetCheck) {
             nextBudgetCheck = tick + 2000;
             DXGI_QUERY_VIDEO_MEMORY_INFO q{};
-            if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)) ||
-                q.Budget <= q.CurrentUsage + 64 * MiB)
+            if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &q)))
                 return fatal("galaxy local VRAM pressure");
+            gpu_trace::Sample(q.CurrentUsage, q.Budget, tick);
+            if (q.Budget <= q.CurrentUsage + 64 * MiB) return fatal("galaxy local VRAM pressure");
             spareBudget = q.Budget - q.CurrentUsage >= 1024 * MiB;
         }
         return true;
@@ -730,6 +731,9 @@ class Producer final : public Gpu {
         }
         ctx->CopyResource(r.metadata.Get(), counters.Get());
         ctx->End(r.event.Get());
+        // D3D11 shared resources require a flush by the updating device.
+        // The existing EVENT still guards publication; Flush is not a wait.
+        ctx->Flush();
         tag[slot] = ++submitted;
         gpu_trace::Progress(0, submitted, completeThrough);
         return true;
