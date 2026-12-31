@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "stellaris-perf",
   "name": "Performance",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "Smoother star systems, large battles and galaxy map, faster game start, fleet updates, fleet windows, tooltips and flag checks, faster AI and ship design updates in modded games, room for more script variables and flags. Multiplayer: every player needs the plugin with the same settings.",
   "dll": "stellaris_perf.dll",
   "game": { "exe_timestamps": ["0x6B12A621"] },
